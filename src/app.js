@@ -12,6 +12,7 @@ import passport from './config/passport.js';
 import { config } from './config/env.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import authRoutes from './routes/auth.routes.js';
+import groupRoutes from './routes/group.routes.js';
 import dbPool from './config/database.js'; // imported to check db connection on health endpoint
 
 // Resolve __dirname in ES Modules
@@ -33,14 +34,14 @@ app.use(express.urlencoded({ extended: true }));
 // Session configuration
 app.use(session({
   secret: config.session.secret,
+  name: config.session.cookieName,
   resave: false,
   saveUninitialized: false,
   cookie: {
     secure: config.env === 'production',
     httpOnly: true,
-    // sameSite: 'lax' prevents CSRF via cross-site cookie submission.
-    // 'lax' allows the cookie on top-level navigations (GET links, redirects)
-    // while blocking it on cross-site POST/PUT/DELETE — the attack surface we care about.
+    // 'lax' blocks cross-site POST/PUT/DELETE while allowing top-level navigations
+    // (e.g., Google OAuth redirects). Baseline CSRF protection for a same-origin frontend.
     sameSite: 'lax',
     maxAge: 24 * 60 * 60 * 1000 // 1 day
   }
@@ -59,7 +60,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 // Route registration
 app.use('/auth', authRoutes);
-// Example: app.use('/groups', groupRoutes);
+app.use('/groups', groupRoutes);
 
 app.get('/health', async (req, res) => {
   let dbStatus = 'DISCONNECTED';

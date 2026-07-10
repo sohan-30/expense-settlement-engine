@@ -18,6 +18,10 @@ export const config = {
   },
   session: {
     secret: process.env.SESSION_SECRET || 'fallback_secret_key',
+    // Cookie name must be consistent between app.js (session setup) and
+    // auth.controller.js (logout clearCookie). Centralizing it here ensures
+    // both sides always reference the same name.
+    cookieName: process.env.SESSION_COOKIE_NAME || 'connect.sid',
   },
   oauth: {
     google: {

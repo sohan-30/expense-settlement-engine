@@ -21,6 +21,8 @@
  *                               Never returns password_hash.
  */
 import { query } from '../config/database.js';
+import { ConflictError } from '../errors/AppError.js';
+
 
 /**
  * Find a user by their primary key.
@@ -89,11 +91,22 @@ export const findUserByEmailWithHash = async (normalizedEmail) => {
  * @returns {Object} { id, name, email, created_at }
  */
 export const createUser = async ({ name, email, passwordHash }) => {
-  const { rows } = await query(
-    `INSERT INTO users (name, email, password_hash)
-     VALUES ($1, $2, $3)
-     RETURNING id, name, email, created_at`,
-    [name, email, passwordHash]
-  );
-  return rows[0];
+  try {
+    const { rows } = await query(
+      `INSERT INTO users (name, email, password_hash)
+       VALUES ($1, $2, $3)
+       RETURNING id, name, email, created_at`,
+      [name, email, passwordHash]
+    );
+    return rows[0];
+  } catch (err) {
+    // PostgreSQL UNIQUE violation. The service pre-checks for duplicates, but
+    // two concurrent registrations can both pass that check before either INSERT
+    // commits. The DB constraint is the authoritative guard — we translate its
+    // error here so the caller receives a typed ConflictError, not a raw pg exception.
+    if (err.code === '23505') {
+      throw new ConflictError('Email already in use.');
+    }
+    throw err;
+  }
 };

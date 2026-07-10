@@ -2,3 +2,15 @@ node_modules/
 .env
 *.log
 .DS_Store
+
+migrations/001_create_users.sql
+migrations/002_create_groups.sql
+migrations/003_create_memberships.sql
+migrations/004_create_expenses.sql
+migrations/005_create_expense_splits.sql
+migrations/006_create_settlements.sql
+migrations/007_create_idempotency_keys.sql
+migrations/008_add_foreign_keys.sql
+migrations/009_add_indexes.sql
+
+docs/interview_notes/

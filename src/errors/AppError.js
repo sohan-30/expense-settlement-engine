@@ -42,3 +42,17 @@ export class NotImplementedError extends AppError {
     super(message, 501);
   }
 }
+
+// 404 — The requested resource does not exist.
+export class NotFoundError extends AppError {
+  constructor(message) {
+    super(message, 404);
+  }
+}
+
+// 403 — The requester is authenticated but lacks permission for this operation.
+export class ForbiddenError extends AppError {
+  constructor(message) {
+    super(message, 403);
+  }
+}
