@@ -38,6 +38,10 @@ app.use(session({
   cookie: {
     secure: config.env === 'production',
     httpOnly: true,
+    // sameSite: 'lax' prevents CSRF via cross-site cookie submission.
+    // 'lax' allows the cookie on top-level navigations (GET links, redirects)
+    // while blocking it on cross-site POST/PUT/DELETE — the attack surface we care about.
+    sameSite: 'lax',
     maxAge: 24 * 60 * 60 * 1000 // 1 day
   }
 }));
