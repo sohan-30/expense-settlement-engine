@@ -1,0 +1,81 @@
+/**
+ * App Configuration
+ * Sets up Express with required middleware, view engine, and routes.
+ */
+import express from 'express';
+import session from 'express-session';
+import helmet from 'helmet';
+import morgan from 'morgan';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import passport from './config/passport.js';
+import { config } from './config/env.js';
+import { errorHandler } from './middleware/errorHandler.js';
+import authRoutes from './routes/auth.routes.js';
+import dbPool from './config/database.js'; // imported to check db connection on health endpoint
+
+// Resolve __dirname in ES Modules
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+
+// Security middleware
+app.use(helmet());
+
+// Logging middleware
+app.use(morgan('dev'));
+
+// Body parsing middleware
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// Session configuration
+app.use(session({
+  secret: config.session.secret,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    secure: config.env === 'production',
+    httpOnly: true,
+    maxAge: 24 * 60 * 60 * 1000 // 1 day
+  }
+}));
+
+// Initialize Passport and restore authentication state, if any, from the session
+app.use(passport.initialize());
+app.use(passport.session());
+
+// View engine setup (EJS)
+app.set('view engine', 'ejs');
+app.set('views', path.join(__dirname, 'views'));
+
+// Static files
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Route registration
+app.use('/auth', authRoutes);
+// Example: app.use('/groups', groupRoutes);
+
+app.get('/health', async (req, res) => {
+  let dbStatus = 'DISCONNECTED';
+  try {
+    const client = await dbPool.connect();
+    await client.query('SELECT 1');
+    client.release();
+    dbStatus = 'CONNECTED';
+  } catch (err) {
+    dbStatus = 'DISCONNECTED';
+  }
+
+  res.status(dbStatus === 'CONNECTED' ? 200 : 503).json({
+    status: 'UP',
+    database: dbStatus,
+    environment: config.env
+  });
+});
+
+// Global error handler
+app.use(errorHandler);
+
+export default app;
