@@ -1,0 +1,719 @@
+# Balance Engine Implementation Plan — Milestone 5
+**Status:** Awaiting Approval  
+**Version:** 2
+
+---
+
+## Coding Standard Applied
+
+> **§15 Balance Engine Rule: SQL aggregates. JavaScript optimizes.**
+
+PostgreSQL performs `SUM/GROUP BY` — returning O(U) aggregated rows instead of O(E+S) raw rows.  
+JavaScript runs the optimization: sorting, greedy two-pointer, DTO pipeline.  
+This respects the database's strengths (aggregation, indexing), minimizes network payload,  
+and keeps financial algorithm logic in the testable application layer.
+
+---
+
+## 1. Domain Model
+
+### What the Balance Engine Is
+
+A **pure read-only computation module**. No writes. No locks. No transactions. No persisted state.
+
+It reads immutable financial facts and derives two views:
+1. **Net balances** — per-member financial position within a group.
+2. **Settlement suggestions** — a minimal transfer list that would bring all balances to zero.
+
+### What a Balance Is
+
+Not a stored value — a computed view derived at request time from the immutable ledger.
+
+```
+balance(user, group) =
+    Σ(amount_paise WHERE expenses.paid_by = user AND group_id = group)    ← paid on behalf of others
+  − Σ(share_paise  WHERE expense_splits.user_id = user, expense ∈ group)  ← owes from splits
+  + Σ(amount_paise WHERE settlements.to_user = user AND group_id = group)  ← received payments
+  − Σ(amount_paise WHERE settlements.from_user = user AND group_id = group) ← sent payments
+```
+
+- **Positive** → member is owed money.
+- **Negative** → member owes money.
+- **Zero** → settled.
+
+### Invariant
+
+```
+Σ(balance[i]) for all members i in group = 0
+```
+
+Formally proven in Section 11.
+
+### Data Flow Pipeline
+
+```
+DB: expenses, expense_splits, settlements, memberships
+        ↓
+Three domain repositories (parallel queries)
+        ↓
+Service: merges into LedgerRow DTOs
+        ↓
+balanceCalculator.js     → Balance DTOs
+        ↓
+debtSimplifier.js        → SettlementSuggestion DTOs
+        ↓
+Response: { balances } or { suggestions }
+```
+
+### Lifecycle
+
+```
+Expenses (immutable) + ExpenseSplits (immutable) + Settlements (immutable)
+  ↓   computed dynamically, never persisted
+  Balance Engine (read-only)
+  ↓
+GET /groups/:groupId/balances             → Balance[]
+GET /groups/:groupId/settlements/suggestions → SettlementSuggestion[]
+```
+
+---
+
+## 2. Ledger Computation
+
+### Why Not One Giant CTE?
+
+A single query spanning four aggregations (expenses paid, splits owed, settlements sent, settlements received) blurs repository boundaries. It creates an implicit **LedgerRepository** that owns no single domain entity. When an interviewer asks why — and they will — the correct answer is:
+
+> *"Repositories represent domains, not reports. The service composes domain data. A single CTE would couple the balance computation to SQL structure rather than to the domain model."*
+
+### The Alternative: Three Domain-Focused Queries in Parallel
+
+```
+Promise.all([
+  membershipRepository.findMembersByGroup(groupId),      ← members + names
+  expenseRepository.findExpenseAggregates(groupId),       ← paid + share
+  settlementRepository.findSettlementAggregates(groupId), ← sent + received
+])
+```
+
+Three queries, each owned by the correct repository, all fired in parallel via `Promise.all`. The total wall-clock time equals the slowest single query — not the sum of three.
+
+### Service Merge (JavaScript, O(U))
+
+```
+expenseMap    = Map<userId, { totalPaid, totalShare }>
+settlementMap = Map<userId, { totalSent, totalReceived }>
+
+ledgerRows = members.map(m => ({
+  userId:        Number(m.user_id),
+  name:          m.name,
+  totalPaid:     Number(expenseMap.get(m.user_id)?.total_paid ?? 0),
+  totalShare:    Number(expenseMap.get(m.user_id)?.total_share ?? 0),
+  totalSent:     Number(settlementMap.get(m.user_id)?.total_sent ?? 0),
+  totalReceived: Number(settlementMap.get(m.user_id)?.total_received ?? 0),
+}))
+```
+
+`BIGINT` values from pg are returned as JavaScript strings. Each is converted to `Number` here. This is safe because campus-scale amounts are far below `Number.MAX_SAFE_INTEGER` (≈ 9 × 10¹⁵ paise ≈ ₹90 trillion). The project constraints make BigInt unnecessary — and that choice is documented explicitly so no interviewer question goes unanswered.
+
+---
+
+## 3. DTO Definitions
+
+Three named types form a clean pipeline. These are plain JavaScript objects — no ORM, no class instances.
+
+### `LedgerRow`
+Constructed by the service from three repository results.
+
+```js
+{
+  userId:        number,   // parsed from BIGINT string
+  name:          string,   // from memberships JOIN users
+  totalPaid:     number,   // SUM(expenses.amount_paise WHERE paid_by = user)
+  totalShare:    number,   // SUM(expense_splits.share_paise WHERE user_id = user)
+  totalSent:     number,   // SUM(settlements.amount_paise WHERE from_user = user)
+  totalReceived: number,   // SUM(settlements.amount_paise WHERE to_user = user)
+}
+```
+
+> [!NOTE]
+> `email` is intentionally excluded from `LedgerRow`. The balance algorithm does not need email. Passing it through would couple the financial pipeline to user identity fields that have no algorithmic relevance.
+
+### `Balance`
+Output of `balanceCalculator.js`. One per group member.
+
+```js
+{
+  userId:     number,
+  name:       string,
+  netBalance: number,   // positive = owed, negative = owes, zero = settled
+}
+```
+
+### `SettlementSuggestion`
+Output of `debtSimplifier.js`. One per recommended transfer.
+
+```js
+{
+  fromUserId:  number,  // the debtor
+  fromName:    string,
+  toUserId:    number,  // the creditor
+  toName:      string,
+  amountPaise: number,
+}
+```
+
+**Interview value:** Naming these types explicitly demonstrates that the balance computation is a structured pipeline, not an ad-hoc transformation. `LedgerRow → Balance → SettlementSuggestion` is the kind of answer that distinguishes a systems thinker from a CRUD developer.
+
+---
+
+## 4. Balance Algorithm
+
+### Location: `src/algorithms/balanceCalculator.js`
+
+Pure function. No I/O. No side effects.
+
+```
+computeBalances(ledgerRows: LedgerRow[]): Balance[]
+
+for each row in ledgerRows:
+  netBalance = row.totalPaid - row.totalShare + row.totalReceived - row.totalSent
+
+return [{ userId, name, netBalance }, ...]
+```
+
+**Time complexity:** O(U) — one pass over U members.  
+**Space complexity:** O(U) — output array.
+
+---
+
+## 5. Debt Simplification Algorithm
+
+### Location: `src/algorithms/debtSimplifier.js`
+
+Pure function. No I/O. No side effects.
+
+### Problem Statement
+
+Given `Balance[]` (summing to zero), find a minimal set of `SettlementSuggestion[]` that brings every balance to zero.
+
+### Why Greedy Is Sufficient
+
+Finding a globally minimum transaction set can become computationally expensive under more general optimization formulations. For this project, we intentionally use a deterministic greedy algorithm because:
+
+1. It is O(n log n) — fast for any realistic group size.
+2. It produces **correct** settlements — every balance reaches zero.
+3. It performs very well for the expected group sizes (3–50 members), typically matching the optimal result.
+4. It is simple enough to be fully reasoned about in an interview.
+
+The greedy result produces at most `n − 1` transfers for `n` members — the theoretical minimum for the worst case.
+
+### Algorithm (No Input Mutation)
+
+Input balances are copied before processing. The caller's data is never mutated.
+
+```
+simplifyDebts(balances: Balance[]): SettlementSuggestion[]
+
+// Copy — never mutate the input
+working = balances.map(b => ({ ...b }))
+
+// Filter settled members (zero balance contributes nothing)
+debtors  = working.filter(b => b.netBalance < 0)
+creditors = working.filter(b => b.netBalance > 0)
+
+// Deterministic ordering: primary sort by amount, tie-break by userId ASC
+debtors.sort((a, b) => a.netBalance - b.netBalance || a.userId - b.userId)
+creditors.sort((a, b) => b.netBalance - a.netBalance || a.userId - b.userId)
+
+suggestions = []
+i = 0   // debtors pointer
+j = 0   // creditors pointer
+
+while i < debtors.length AND j < creditors.length:
+  debtor   = debtors[i]
+  creditor = creditors[j]
+  amount   = Math.min(-debtor.netBalance, creditor.netBalance)
+
+  suggestions.push({
+    fromUserId:  debtor.userId,
+    fromName:    debtor.name,
+    toUserId:    creditor.userId,
+    toName:      creditor.name,
+    amountPaise: amount,
+  })
+
+  debtor.netBalance   += amount
+  creditor.netBalance -= amount
+
+  if debtor.netBalance === 0: i++
+  if creditor.netBalance === 0: j++
+
+return suggestions
+```
+
+### Determinism
+
+- Debtors sorted: `netBalance ASC` (most negative first), tie-break `userId ASC`.
+- Creditors sorted: `netBalance DESC` (most positive first), tie-break `userId ASC`.
+
+`userId ASC` is the correct tie-breaker: it is stable, unique, locale-independent, and requires no additional DB join.
+
+Same input → same output, always. Testable and debuggable.
+
+### Worked Example
+
+**Alice (id=1), Bob (id=2), Charlie (id=3)**  
+Alice pays ₹300 dinner (equal 3 ways). Bob pays ₹150 coffee (equal 2 ways).
+
+```
+Alice:   paid 300 − owe 175 = +125 (creditor)
+Bob:     paid 150 − owe 175 = −25  (debtor)
+Charlie: paid 0   − owe 100 = −100 (debtor)
+Sum: +125 − 25 − 100 = 0 ✓
+```
+
+```
+debtors  = [Charlie(−100), Bob(−25)]   sorted by netBalance ASC
+creditors = [Alice(+125)]
+
+Step 1: Charlie(−100) → Alice(+125), amount = min(100, 125) = 100
+  Charlie settled (i++), Alice = +25 remains
+
+Step 2: Bob(−25) → Alice(+25), amount = min(25, 25) = 25
+  Both settle (i++, j++)
+
+Result: [Charlie→Alice ₹100, Bob→Alice ₹25]
+2 transfers. Optimal.
+```
+
+---
+
+## 6. Repository Design
+
+### Architecture Decision: Three Domain Repositories
+
+| Repository | Method | SQL Responsibility |
+|---|---|---|
+| `membership.repository.js` | `findMembersByGroup(groupId)` | Already exists. Returns `{ user_id, name }` per member. |
+| `expense.repository.js` | `findExpenseAggregates(groupId)` | `SUM(amount_paise)` paid per user + `SUM(share_paise)` owed per user. |
+| `settlement.repository.js` _(NEW)_ | `findSettlementAggregates(groupId)` | `SUM(amount_paise)` sent per user + `SUM(amount_paise)` received per user. |
+
+Each repository owns its domain entity's SQL. The service composes them.
+
+---
+
+### `expenseRepository.findExpenseAggregates(groupId)`
+
+```sql
+WITH paid AS (
+    SELECT paid_by AS user_id, SUM(amount_paise) AS total_paid
+    FROM expenses
+    WHERE group_id = $1
+    GROUP BY paid_by
+),
+owed AS (
+    SELECT es.user_id, SUM(es.share_paise) AS total_share
+    FROM expense_splits es
+    JOIN expenses e ON es.expense_id = e.id
+    WHERE e.group_id = $1
+    GROUP BY es.user_id
+)
+SELECT
+    COALESCE(p.user_id, o.user_id) AS user_id,
+    COALESCE(p.total_paid,  0)     AS total_paid,
+    COALESCE(o.total_share, 0)     AS total_share
+FROM paid p
+FULL OUTER JOIN owed o ON p.user_id = o.user_id
+```
+
+**Why `expense_splits` belongs in `expenseRepository`:** `expense_splits` is an Aggregate of `Expense`. They share a bounded context. There is no standalone `ExpenseSplit` domain — splits have no meaning outside their expense. Querying split aggregates from the expense repository is architecturally correct.
+
+**Why `FULL OUTER JOIN`:** A user who only paid (no split share) would be lost on a left join. A user who only has a split share (never paid) would be lost on a right join. `FULL OUTER JOIN` handles both.
+
+**Output:** `Array<{ user_id: string, total_paid: string, total_share: string }>` (pg BIGINT → string).  
+**Returns `[]` if no expenses.** `COALESCE` returns 0 for null aggregates.
+
+---
+
+### `settlementRepository.findSettlementAggregates(groupId)` _(NEW file)_
+
+```sql
+WITH sent AS (
+    SELECT from_user AS user_id, SUM(amount_paise) AS total_sent
+    FROM settlements
+    WHERE group_id = $1
+    GROUP BY from_user
+),
+received AS (
+    SELECT to_user AS user_id, SUM(amount_paise) AS total_received
+    FROM settlements
+    WHERE group_id = $1
+    GROUP BY to_user
+)
+SELECT
+    COALESCE(s.user_id, r.user_id) AS user_id,
+    COALESCE(s.total_sent,     0)  AS total_sent,
+    COALESCE(r.total_received, 0)  AS total_received
+FROM sent s
+FULL OUTER JOIN received r ON s.user_id = r.user_id
+```
+
+**Output:** `Array<{ user_id: string, total_sent: string, total_received: string }>`.  
+**Returns `[]` if no settlements** (all paises currently — Milestone 6 writes these).
+
+---
+
+### IDOR Safety
+
+Both aggregate queries are scoped by `group_id = $1`. A user in group A cannot trigger a query that reads group B's financial data. This is enforced at the SQL level — not just in the service. The `authorize()` middleware adds a second layer by refusing unauthenticated or non-member requests before the service is reached.
+
+---
+
+## 7. Service Design
+
+### `src/services/balance.service.js` _(NEW)_
+
+#### `computeBalances(groupId)` — exposed (reusable by SettlementService)
+
+```
+[members, expenseAgg, settlementAgg] = await Promise.all([
+  membershipRepository.findMembersByGroup(groupId),
+  expenseRepository.findExpenseAggregates(groupId),
+  settlementRepository.findSettlementAggregates(groupId),
+])
+
+expenseMap    = Map built from expenseAgg, keyed by user_id
+settlementMap = Map built from settlementAgg, keyed by user_id
+
+ledgerRows = members.map(m → LedgerRow DTO, merging maps, defaulting to 0)
+
+return balanceCalculator.computeBalances(ledgerRows)   // Balance[]
+```
+
+**Why `computeBalances()` is a named public method (not inlined):**  
+Milestone 6's `SettlementService` will call `balanceService.computeBalances(groupId)` before recording a settlement to verify the net debt. Without this exposure, SettlementService would have to re-implement or duplicate the balance pipeline. Zero-redesign integration.
+
+---
+
+#### `getBalances(groupId)` — endpoint handler
+
+```
+balances = await computeBalances(groupId)
+return { balances }
+```
+
+---
+
+#### `getSettlementSuggestions(groupId)` — endpoint handler
+
+```
+balances = await computeBalances(groupId)
+suggestions = debtSimplifier.simplifyDebts(balances)
+return { suggestions }
+```
+
+`computeBalances` and `simplifyDebts` are both called sequentially — the three DB queries fire in parallel inside `computeBalances`, so total round trips are still 3. The same data feeds both endpoints via the shared `computeBalances()` method.
+
+---
+
+## 8. Controller Design
+
+### `src/controllers/balance.controller.js` _(NEW)_
+
+```js
+getBalances:              req → balanceService.getBalances(groupId)              → 200 { balances }
+getSettlementSuggestions: req → balanceService.getSettlementSuggestions(groupId) → 200 { suggestions }
+```
+
+No business logic. No DB access. Zero side effects. Two functions.
+
+---
+
+## 9. Route Design
+
+### `src/routes/balance.routes.js` _(NEW)_
+
+Mounted at `/groups/:groupId` with `mergeParams: true`.
+
+```
+GET /groups/:groupId/balances
+  isAuthenticated
+  → validateGroupIdParam                   ← reuse from group.validator.js
+  → authorize([OWNER, ADMIN, MEMBER])
+  → balance.controller.getBalances
+
+GET /groups/:groupId/settlements/suggestions
+  isAuthenticated
+  → validateGroupIdParam
+  → authorize([OWNER, ADMIN, MEMBER])
+  → balance.controller.getSettlementSuggestions
+```
+
+**Why any member may view balances and suggestions:** Financial transparency is a core feature. Every member has a legitimate need to know what they owe or are owed within the group.
+
+**No request body validator:** Read-only endpoints. The only input is `groupId` (path param), validated as a positive integer by the reused `validateGroupIdParam`.
+
+### Route Registration in `app.js`
+
+```js
+app.use('/groups/:groupId', balanceRoutes);
+```
+
+Express resolves this correctly alongside `app.use('/groups', groupRoutes)` — the more specific path parameter form matches independently.
+
+---
+
+## 10. Validation
+
+`validateGroupIdParam` already exists in `src/validators/group.validator.js`. **No new validator file needed.**
+
+| Param | Rule | Error |
+|---|---|---|
+| `groupId` | Required. Positive integer string (`/^\d+$/`). | 400 |
+
+No request body for either endpoint.
+
+---
+
+## 11. Performance Analysis
+
+### Query Count Per Endpoint
+
+| Endpoint | Queries | Notes |
+|---|---|---|
+| `GET /groups/:groupId/balances` | 4 | 1 authorize + 3 parallel domain queries |
+| `GET /groups/:groupId/settlements/suggestions` | 4 | Same — reuses `computeBalances()` |
+
+**Wall-clock time:** authorize runs first (1 query), then `Promise.all` fires 3 queries simultaneously. Total round trips = 2 serial steps.
+
+### Index Utilization
+
+| Query | Index Used |
+|---|---|
+| `expenses WHERE group_id` | `idx_expenses_group_id_created_at` |
+| `expense_splits JOIN expenses WHERE group_id` | `idx_expense_splits_expense_id` |
+| `settlements WHERE group_id` | `idx_settlements_group_id_created_at` |
+| `memberships WHERE group_id` | `idx_memberships_group_id` |
+
+No new indexes needed — all four access patterns use existing indexes from Migration 009.
+
+### Why No Application-Level Cache
+
+Balances are derived from immutable facts. Any new expense or settlement invalidates the result. For campus-scale groups (< 100 members, < 1000 expenses), the three aggregation queries run in microseconds. Caching would add complexity with negligible gain. This decision is revisitable in V2 if response time becomes a concern.
+
+---
+
+## 12. Correctness Proofs
+
+### Proof 1: Balance Sum = Zero
+
+**Claim:** `Σ(netBalance[i]) = 0` for all members `i` in the group.
+
+```
+Σ(netBalance) = Σ(totalPaid) − Σ(totalShare) + Σ(totalReceived) − Σ(totalSent)
+```
+
+**Term 1 − Term 2:** `Σ(totalPaid) = Σ(expenses.amount_paise)`.  
+By INV-E8 (enforced at expense creation): for every expense, `Σ(split.share_paise) = expense.amount_paise`.  
+Therefore `Σ(totalShare) = Σ(expenses.amount_paise) = Σ(totalPaid)`.  
+**Term 1 − Term 2 = 0.**
+
+**Term 3 − Term 4:** Every settlement has exactly one `from_user` (contributes to `totalSent`) and one `to_user` (contributes to `totalReceived`). The same `amount_paise` appears in both.  
+Therefore `Σ(totalReceived) = Σ(totalSent)`.  
+**Term 3 − Term 4 = 0.**
+
+**Conclusion:** `Σ(netBalance) = 0`. ∎
+
+> [!IMPORTANT]
+> This proof depends entirely on INV-E8. A bug in the split calculator that allows `Σ(share_paise) ≠ amount_paise` would break the zero-sum property. This is why INV-E8 is defended aggressively at write time — it is the load-bearing invariant for all downstream financial correctness.
+
+---
+
+### Proof 2: Every Greedy Transfer Preserves Σ(balances) = 0
+
+**Claim:** After each transfer, the sum of all balances remains 0.
+
+**Before** a transfer: debtor has balance `d < 0`, creditor has balance `c > 0`, sum includes `d + c`.  
+**Transfer amount:** `t = min(|d|, c)`.  
+**After:** debtor → `d + t`, creditor → `c − t`.  
+**Change in sum:** `(d + t) + (c − t) − (d + c) = 0`. The sum is unchanged. ∎
+
+Since the initial sum is 0 (Proof 1) and each step preserves it, the sum is 0 throughout execution. When the algorithm terminates (all debtors and creditors exhausted), every balance is zero.
+
+---
+
+## 13. Complexity Analysis
+
+End-to-end complexity for `getSettlementSuggestions` (the more expensive endpoint):
+
+| Step | Who | Complexity |
+|---|---|---|
+| `findMembersByGroup` | PostgreSQL | O(U) |
+| `findExpenseAggregates` | PostgreSQL | O(E log E + S_splits log S_splits) |
+| `findSettlementAggregates` | PostgreSQL | O(S log S) |
+| Three queries in `Promise.all` | Wall-clock | max of the above |
+| Build `LedgerRow` Map merge | JavaScript | O(U) |
+| `computeBalances` | JavaScript | O(U) |
+| `simplifyDebts` sort | JavaScript | O(U log U) |
+| `simplifyDebts` two-pointer loop | JavaScript | O(U) |
+| **Total application-side** | | **O(U log U)** |
+| **Total overall** | | **O(E log E + S log S + U log U)** |
+
+Where:
+- `E` = total expense rows in the group (indexed by `group_id`)
+- `S` = total settlement rows in the group (indexed by `group_id`)
+- `U` = number of group members
+
+**Interview answer:** "The database performs O(E log E + S log S) aggregation using indexes. JavaScript runs O(U log U) optimization. For a typical campus group with 20 members and 500 expenses, the greedy sort takes 20 × log(20) ≈ 90 operations — effectively constant."
+
+---
+
+## 14. Alternative Algorithms
+
+| Algorithm | Min Transfers | Time | Practical (n=50) | Used |
+|---|---|---|---|---|
+| **Greedy two-pointer** | ≤ n−1 | O(n log n) | ✅ | ✅ |
+| Min-cost flow | Optimal | O(n³) | ⚠️ | ❌ |
+| Linear programming | Optimal | O(n^3.5) | ⚠️ | ❌ |
+| Exact (combinatorial) | Optimal | Exponential | ❌ | ❌ |
+
+**Why not min-cost flow:** Requires a full flow network implementation. O(n³). Correct but over-engineered for n < 100. Marginal improvement in transfer count at exponential cost in implementation complexity.
+
+**Why not LP:** External solver dependency. No meaningful gain over greedy for campus-scale groups.
+
+**Why not exact:** Finding the provably minimum number of transfers under more general formulations becomes computationally expensive. The greedy algorithm produces correct, near-optimal results efficiently — the right tradeoff for this system.
+
+---
+
+## 15. Future Settlement Integration
+
+### Current State (Milestone 5)
+- `findSettlementAggregates` reads the `settlements` table — currently empty.
+- When the table is empty, the aggregation returns `[]`, and `totalSent` / `totalReceived` default to 0 in every `LedgerRow`.
+- **No code changes needed in Milestone 6** — the balance engine already accounts for settlements.
+
+### Milestone 6 Integration (Zero Redesign)
+When `POST /groups/:groupId/settlements` is implemented:
+1. A settlement row is written to `settlements`.
+2. The **next** call to `computeBalances` automatically reflects it.
+3. No changes to `balance.service.js`, `balanceCalculator.js`, or `debtSimplifier.js`.
+
+This is **"Store Facts, Compute Views"** in practice.
+
+### `BalanceService.computeBalances()` as a Shared Dependency
+
+Milestone 6's `SettlementService.createSettlement()` will call `balanceService.computeBalances(groupId)` to verify the debt exists before recording the transfer. The extension point:
+
+```js
+// In future SettlementService.createSettlement():
+const balances = await balanceService.computeBalances(groupId);
+const debt = balances.find(b => b.userId === fromUser);
+if (!debt || debt.netBalance >= 0) throw new ForbiddenError('No outstanding debt.');
+if (amountPaise > Math.abs(debt.netBalance)) throw new UnprocessableError('Amount exceeds outstanding debt.');
+// → BEGIN → INSERT settlement → COMMIT
+```
+
+`computeBalances` is already named and public for exactly this purpose.
+
+---
+
+## 16. Security Review
+
+### IDOR
+
+- `authorize([OWNER, ADMIN, MEMBER])` middleware runs before the service and returns 403 for non-members.
+- If the group does not exist, no membership row exists → 403 (not 404). Same intentional IDOR prevention established in Milestone 3.
+- Both aggregate repository queries include `WHERE group_id = $1` — scoped at the SQL level. A member of group A cannot access group B's financial data regardless of application-layer checks.
+
+### Data Scoping (Defense in Depth)
+
+```
+authorize() → 403 if not member        ← first gate: HTTP layer
+  ↓
+findExpenseAggregates(groupId)         ← second gate: SQL WHERE group_id
+findSettlementAggregates(groupId)      ← second gate: SQL WHERE group_id
+findMembersByGroup(groupId)            ← second gate: SQL WHERE group_id
+```
+
+Both gates must fail for a data leak to occur.
+
+### Integer Safety
+
+pg returns `BIGINT` as JavaScript strings. Values are converted to `Number` in the service's `LedgerRow` construction. `Number.MAX_SAFE_INTEGER` ≈ 9 × 10¹⁵ paise ≈ ₹90 trillion. Project constraints (campus group expenses) guarantee this limit is unreachable. BigInt is not needed — and this is explicitly documented to pre-empt the interview question.
+
+### Read-Only Surface
+
+The Balance Engine performs zero writes. There is no mutation attack surface. The computation is a pure data transformation from immutable records.
+
+---
+
+## 17. Interview Topics
+
+**Top 5 from this milestone:**
+
+**1. "SQL aggregates. JavaScript optimizes."**  
+The answer to the database vs. application tradeoff. PostgreSQL performs `SUM/GROUP BY`, returning O(U) aggregated rows instead of O(E+S) raw rows. JavaScript runs the greedy algorithm. Each layer does what it is designed for.
+
+**2. The Balance Sum Invariant Proof**  
+`Σ(netBalance) = 0` follows mathematically from INV-E8. The Balance Engine has no runtime check for this — it trusts the write-time enforcement. This demonstrates that financial correctness is a consequence of upstream invariants, not downstream validation.
+
+**3. Greedy Two-Pointer Debt Simplification**  
+The algorithm pairs the most negative and most positive balances, executes a transfer, advances the settled pointer, and repeats. O(n log n) total. Produces at most n−1 transfers. Deterministic via userId tie-breaking. The greedy produces correct settlements — every balance reaches zero.
+
+**4. Domain-Focused Repositories vs. Report Queries**  
+"We rejected a single CTE because repositories represent domains, not reports. The service composes domain data." This shows architectural maturity: recognizing when a SQL optimization crosses a design boundary.
+
+**5. `Promise.all` for Parallel Queries**  
+Three independent domain queries fire simultaneously. Total wall-clock time equals the slowest query, not the sum of three. This is the correct way to issue independent DB queries in Node.js.
+
+---
+
+## 18. Self Review
+
+### Architectural Violations Found
+
+**None.** Each layer stays within its boundary:
+- Repository: SQL only, domain-scoped, no business logic.
+- Algorithm: Pure functions, no I/O, no DB, independently testable.
+- Service: Orchestrates repositories + algorithms, builds DTOs, exposes `computeBalances()`.
+- Controller: HTTP in/out only.
+
+### Potential Issues Assessed
+
+**Three queries vs one CTE — latency trade-off:**  
+With `Promise.all`, the three domain queries fire in parallel. The wall-clock cost equals `max(q1, q2, q3)`, not `q1 + q2 + q3`. For indexes scans on small-to-medium datasets, this is faster than a single sequential CTE in most cases. On a PostgreSQL connection pool with typical campus data volumes, both approaches complete in well under 10ms.
+
+**`findMembersByGroup` returns `email` — used here?**  
+`findMembersByGroup` already exists and returns `{user_id, name, email, role, joined_at}`. The service only extracts `user_id` and `name` when building `LedgerRow`. `email` is present in the raw row but never forwarded into the DTO pipeline. No coupling introduced.
+
+**FULL OUTER JOIN in `findExpenseAggregates`:**  
+A member who only has split shares but never paid (e.g., always splits with others but never initiated an expense) would be in `owed` but not `paid`. A member who always pays but somehow has no split (unusual but possible) would be in `paid` but not `owed`. `FULL OUTER JOIN` handles both edge cases correctly. `LEFT JOIN` would silently drop the second case.
+
+### Test Cases to Design
+
+| Scenario | Expected |
+|---|---|
+| No expenses, no settlements | All balances = 0, suggestions = [] |
+| One expense, equal split | Correct paise distribution, sum = 0 |
+| All already settled (via settlements) | All balances = 0, suggestions = [] |
+| Circular debt A→B→C→A | Greedy reduces to 2 transfers (not 3) |
+| Single creditor, many debtors | n−1 transfers, all to same creditor |
+| Remainder paise (100 ÷ 3) | 34, 33, 33 — lowest userId gets extra |
+| Large group (50 members) | All balances sum to 0, ≤ 49 transfers |
+
+---
+
+> [!IMPORTANT]
+> **Awaiting approval before implementation begins.**
+> All major decisions revised from v1:
+> 1. **Single CTE replaced** by three domain-focused parallel repository queries (`expenseRepository`, `settlementRepository`, `membershipRepository`).
+> 2. **No email in `LedgerRow`** — balance algorithm has no use for it.
+> 3. **Three DTOs defined** — `LedgerRow → Balance → SettlementSuggestion`.
+> 4. **No input mutation** — `debtSimplifier` copies working state before modifying.
+> 5. **Greedy optimality claim softened** — no NP-hard assertion.
+> 6. **`Σ`-preservation proof** added for greedy transfers (Proof 2).
+> 7. **`O(E + S + U log U)` complexity** broken down explicitly.
+> 8. **`computeBalances()` exposed as public method** for Milestone 6 SettlementService reuse.
+> 9. **IDOR strengthened** — dual gate: `authorize()` + SQL `WHERE group_id` in every query.
+> 10. **`Promise.all` for parallel queries** — wall-clock time = max(q1, q2, q3), not sum.

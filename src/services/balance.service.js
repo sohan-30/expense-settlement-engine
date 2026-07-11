@@ -82,7 +82,17 @@ export const computeBalances = async (groupId) => {
   ]);
 
   const ledgerRows = buildLedgerRows(members, expenseAgg, settlementAgg);
-  return calculateBalances(ledgerRows);
+  const balances = calculateBalances(ledgerRows);
+
+  // Defensive assertion: Σ(netBalance) must always be 0.
+  // If this fires, the write-time invariant (INV-E8) was somehow bypassed,
+  // or there is a mathematical bug in the Balance Engine.
+  const sum = balances.reduce((acc, b) => acc + b.netBalance, 0);
+  if (sum !== 0) {
+    throw new Error(`Balance invariant violated: sum is ${sum}, expected 0.`);
+  }
+
+  return balances;
 };
 
 /**

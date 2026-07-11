@@ -46,7 +46,8 @@ export const findSettlementAggregates = async (groupId) => {
        COALESCE(s.total_sent,     0)  AS total_sent,
        COALESCE(r.total_received, 0)  AS total_received
      FROM sent s
-     FULL OUTER JOIN received r ON s.user_id = r.user_id`,
+     FULL OUTER JOIN received r ON s.user_id = r.user_id
+     ORDER BY user_id ASC`,
     [groupId]
   );
   return rows;

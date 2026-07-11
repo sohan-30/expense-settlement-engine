@@ -182,7 +182,8 @@ export const findExpenseAggregates = async (groupId) => {
        COALESCE(p.total_paid,  0)     AS total_paid,
        COALESCE(o.total_share, 0)     AS total_share
      FROM paid p
-     FULL OUTER JOIN owed o ON p.user_id = o.user_id`,
+     FULL OUTER JOIN owed o ON p.user_id = o.user_id
+     ORDER BY user_id ASC`,
     [groupId]
   );
   return rows;
