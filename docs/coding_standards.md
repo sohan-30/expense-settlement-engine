@@ -257,3 +257,7 @@ Assume that engineer is yourself in six months.
 - Every migration is wrapped in `BEGIN;` ... `COMMIT;`. Migrations are atomic by default.
 - Never execute migration SQL manually. Always use the migration framework.
 - Migrations must fail loudly. Do not use `IF NOT EXISTS` to suppress errors that indicate unexpected schema state.
+
+# 15. Balance Engine Rule
+
+- SQL aggregates. JavaScript optimizes.

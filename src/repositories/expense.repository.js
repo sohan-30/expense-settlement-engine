@@ -136,13 +136,6 @@ export const findSplitsByExpense = async (expenseId) => {
   return rows;
 };
 
-/**
- * Delete an expense scoped to a group. CASCADE removes its splits automatically.
- *
- * Returns null if the expense does not exist — service converts to NotFoundError.
- *
- * @returns {{ id } | null}
- */
 export const deleteExpense = async (expenseId, groupId) => {
   const { rows } = await query(
     'DELETE FROM expenses WHERE id = $1 AND group_id = $2 RETURNING id',
@@ -150,3 +143,48 @@ export const deleteExpense = async (expenseId, groupId) => {
   );
   return rows.length > 0 ? rows[0] : null;
 };
+
+/**
+ * Aggregate expense and split totals per user for the Balance Engine.
+ *
+ * Why this lives in expenseRepository:
+ * expense_splits is an Aggregate of Expense — it has no meaningful existence
+ * outside its parent expense. Querying split aggregates here is architecturally
+ * correct; there is no standalone "split repository" domain.
+ *
+ * Why FULL OUTER JOIN:
+ * A member who only paid (never appeared in splits) is in `paid` but not `owed`.
+ * A member who only has split shares (never paid) is in `owed` but not `paid`.
+ * FULL OUTER JOIN + COALESCE handles both. LEFT JOIN would silently drop one case.
+ *
+ * IDOR safety: both CTEs filter by group_id — scoped at the SQL level.
+ *
+ * @returns {Array<{ user_id: string, total_paid: string, total_share: string }>}
+ *          pg returns BIGINT as strings — caller converts to Number.
+ */
+export const findExpenseAggregates = async (groupId) => {
+  const { rows } = await query(
+    `WITH paid AS (
+       SELECT paid_by AS user_id, SUM(amount_paise) AS total_paid
+       FROM expenses
+       WHERE group_id = $1
+       GROUP BY paid_by
+     ),
+     owed AS (
+       SELECT es.user_id, SUM(es.share_paise) AS total_share
+       FROM expense_splits es
+       JOIN expenses e ON es.expense_id = e.id
+       WHERE e.group_id = $1
+       GROUP BY es.user_id
+     )
+     SELECT
+       COALESCE(p.user_id, o.user_id) AS user_id,
+       COALESCE(p.total_paid,  0)     AS total_paid,
+       COALESCE(o.total_share, 0)     AS total_share
+     FROM paid p
+     FULL OUTER JOIN owed o ON p.user_id = o.user_id`,
+    [groupId]
+  );
+  return rows;
+};
+

@@ -1,0 +1,730 @@
+# Expense Ledger Implementation Plan — Milestone 4
+**Status:** Approved — Proceeding to Implementation  
+**Version:** 2
+
+---
+
+## 1. Domain Model
+
+### What is an Expense?
+An Expense is an **immutable financial fact**. It records that a specific member (`paid_by`) paid a specific amount (`amount_paise`) on behalf of a group at a specific moment in time (`created_at`). Once inserted, it never changes. There is no UPDATE path. A correction is a separate reversal entry.
+
+It is not a transaction in the accounting sense — it is the *source document* from which the balance engine derives obligations.
+
+### What is an ExpenseSplit?
+An ExpenseSplit is the **computed, immutable allocation** of one expense across participating members. Each row answers: "How much of this expense is this member responsible for?" The moment the expense is created, splits are computed and written atomically. They are the permanent historical record of how liability was distributed.
+
+They are not running balances. They are facts. The Balance Engine (Milestone 5) reads them to compute net positions.
+
+### What is a Participant?
+A Participant is a group member who has a share in an expense — represented by an `expense_splits` row. Every participant must hold a valid membership in the group at the time the expense is created. Participants are embedded in the expense creation payload — they have no independent lifecycle outside an expense.
+
+### Ledger Philosophy
+```
+Store Facts → Compute Views.
+
+facts:  expenses.amount_paise
+        expense_splits.share_paise
+
+views:  balance per user (computed by Balance Engine, Milestone 5)
+        net positions (computed by Settlement Engine, Milestone 6)
+```
+Balances are never stored. This is not a shortcut — it is a deliberate design that guarantees the balance engine always reflects the ground truth: the immutable split history.
+
+### Aggregate Root
+`Expense` is the Aggregate Root. `ExpenseSplit` rows have no independent existence — they are always created with their expense, and when an expense is deleted, its splits are cascade-deleted by the FK (`ON DELETE CASCADE` on `expense_splits.expense_id`).
+
+### Lifecycle
+```
+[created: expense + splits atomically] → [read-only forever] → [deleted: cascade removes splits]
+          ↑                                                              ↑
+  Service computes splits                                 Only permitted under V1 delete rules
+  Invariant verified inside transaction                  Balance check = future extension point
+```
+
+---
+
+## 2. Financial Invariants
+
+| # | Invariant | Layer | Reason |
+|---|---|---|---|
+| INV-E1 | `amount_paise > 0` | **Database** | `CHECK(amount_paise > 0)` on `expenses`. Final safety net if service validation is bypassed. |
+| INV-E2 | `split_type IN ('EQUAL', 'EXACT')` | **Database** | `CHECK(split_type IN ('EQUAL', 'EXACT'))` on `expenses`. |
+| INV-E3 | `share_paise >= 0` | **Database** | `CHECK(share_paise >= 0)` on `expense_splits`. Zero is allowed for members who receive a 0-paise share in an EQUAL split with many participants. |
+| INV-E4 | No duplicate participant in one expense | **Database** | `UNIQUE(expense_id, user_id)` on `expense_splits`. |
+| INV-E5 | `paid_by` must be a group member | **Service** | Requires a cross-table query (`memberships`). Cannot be expressed as a DB constraint. Checked before the transaction opens. |
+| INV-E6 | Every participant must be a group member | **Service** | Same — requires cross-table membership query for each participant. Checked before the transaction opens. |
+| INV-E7 | At least one participant | **Service** | An expense with zero splits is financially meaningless. Cannot be expressed as a DB constraint (cross-row count). |
+| INV-E8 | `Σ(share_paise) = amount_paise` | **Service** | The sum-equals-total invariant spans multiple rows — impossible to express as a single CHECK constraint. Verified inside the transaction *after* splits are computed and *before* COMMIT. This is the most important invariant. |
+| INV-E9 | `amount_paise` carries no floating point | **Service** | All client-supplied amounts are parsed as integers. The service rejects non-integer or fractional paise values. The split algorithm operates exclusively in integer arithmetic. |
+| INV-E10 | Expense deletion balance pre-check | **Future Module** | Before deletion, the Balance Engine must assert all participants have zero outstanding balance from this expense (V2). In V1, deletion is unconditional (within group context). The extension point is a commented stub. |
+
+---
+
+## 3. Repository Design
+
+### `src/repositories/expense.repository.js` _(NEW)_
+
+#### `createExpense(client, { groupId, paidBy, description, amountPaise, splitType })`
+- **Input:** pg pool `client` (transaction-scoped), all expense fields.
+- **SQL:** `INSERT INTO expenses (...) RETURNING id, group_id, paid_by, description, amount_paise, split_type, created_at`
+- **Output:** Full expense row.
+- **Nullability:** Never null — throws on DB error.
+- **Transaction:** Always called inside a transaction. `client` is mandatory.
+
+#### `createExpenseSplitsBatch(client, splits)`
+- **Input:** `client`, `splits: Array<{ expenseId, userId, sharePaise }>`.
+- **SQL:** Single parameterized batch INSERT with multiple value tuples — one round trip for all splits.
+- **Output:** Array of inserted split rows.
+- **Nullability:** Never null. `23505` (duplicate user in splits) translated to `ConflictError`.
+- **Transaction:** Always inside a transaction.
+- **Why batch:** N individual INSERTs inside a transaction would produce N round trips. A single multi-row INSERT is one round trip. For typical campus group sizes (3–20 members) this is the correct choice. Bulk COPY is reserved for import scenarios.
+
+#### `findExpensesByGroup(groupId, { limit, offset })`
+- **Input:** `groupId`, pagination params.
+- **SQL:** `SELECT ... FROM expenses WHERE group_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+- **Output:** Array of expense rows (no splits). Empty array if none.
+- **Index used:** `idx_expenses_group_id_created_at` — composite index satisfies both the WHERE filter and ORDER BY in a single scan.
+- **Nullability:** Never null — returns `[]`.
+
+#### `findExpenseById(expenseId)`
+- **Input:** `expenseId`.
+- **SQL:** `SELECT ... FROM expenses WHERE id = $1`
+- **Output:** Full expense row or `null`.
+
+#### `findExpenseByIdAndGroup(expenseId, groupId)`
+- **Input:** `expenseId`, `groupId`.
+- **SQL:** `SELECT ... FROM expenses WHERE id = $1 AND group_id = $2`
+- **Output:** Full expense row or `null`.
+- **Why this variant exists:** Prevents IDOR — a user in group A could guess an expense ID belonging to group B. Scoping the lookup to `group_id` ensures the expense belongs to the group the requester is authorized for.
+
+#### `findSplitsByExpense(expenseId)`
+- **Input:** `expenseId`.
+- **SQL:** `SELECT es.id, es.user_id, es.share_paise, es.created_at, u.name, u.email FROM expense_splits es JOIN users u ON es.user_id = u.id WHERE es.expense_id = $1 ORDER BY es.user_id ASC`
+- **Output:** Array of enriched split rows (joined with users). Empty array if none.
+- **Index used:** `idx_expense_splits_expense_id`.
+- **Why JOIN:** Consumers need user identity alongside share amounts. N individual user lookups would be an N+1 problem.
+
+#### `deleteExpense(expenseId, groupId)`
+- **Input:** `expenseId`, `groupId`.
+- **SQL:** `DELETE FROM expenses WHERE id = $1 AND group_id = $2 RETURNING id`
+- **Output:** `{ id }` or `null`.
+- **Cascade:** `expense_splits` rows are cascade-deleted by the FK `ON DELETE CASCADE` — no explicit split deletion needed.
+- **Why grouped scope:** Same IDOR prevention as `findExpenseByIdAndGroup`.
+
+---
+
+## 4. Service Design
+
+### `src/services/expense.service.js` _(NEW)_
+
+#### `createExpense(requesterId, groupId, { paidBy, description, amountPaise, splitType, participants })`
+
+**Business Rules:**
+1. Group must exist — `NotFoundError`.
+2. `paid_by` must be a group member — `ForbiddenError`.
+3. All `participants[].userId` must be group members — `ForbiddenError` (first non-member found, named in the error).
+4. `participants` must not be empty — `UnprocessableError`.
+5. No duplicate `userId` in `participants` — `ConflictError` (service-level early rejection before DB).
+6. For `EXACT` splits: `Σ(participants[].sharePaise)` must equal `amountPaise` — `UnprocessableError`.
+7. For `EQUAL` splits: shares are computed by the algorithm (not supplied by client).
+
+**Transaction Boundary — compute BEFORE BEGIN:**
+```
+[Pre-transaction — pure validation and computation, no BEGIN yet]
+  findGroupById → 404
+  findMemberIdsByGroup → Set<userId>
+  memberIds.has(paidBy) → 403
+  Set size check for duplicate participants → 409 (no DB round trip)
+  memberIds.has(each participant) → 403
+  splitCalculator.compute(...) → splits[]
+  Verify Σ(splits[].sharePaise) === amountPaise → 422 if violated (defensive)
+
+[Transaction — pure writes, no reads]
+  BEGIN
+    INSERT INTO expenses → expenseRow
+    INSERT INTO expense_splits (batch) → splitRows
+  COMMIT
+```
+**Why compute before BEGIN:** The transaction should protect writes, not calculations. If the algorithm produces an incorrect sum (a bug), there is no reason to open a transaction — ROLLBACK from a pre-write check is free. Keeping the transaction body as a pure write sequence also minimizes the lock hold window.
+
+**Future Extension Points:**
+- **Idempotency:** The `idempotency_keys` table is already in the schema. A future version inserts/checks an idempotency key at the start of this service method before the transaction. Extension point: top of `createExpense`, before the group membership checks.
+- **Notifications:** After COMMIT, emit `expense.created` event. No structural change needed.
+
+---
+
+#### `listExpenses(requesterId, groupId, { page, limit })`
+
+**Business Rules:**
+- Requester must be a group member — enforced by `authorize` middleware before service.
+- Pagination defaults: `page = 1`, `limit = 20`, max `limit = 100`.
+
+**Returns:** `{ expenses, pagination: { page, limit, total } }`.
+
+> [!NOTE]
+> `total` count requires a `COUNT(*)` query alongside the data query. Two queries per request. This is standard for offset pagination and acceptable at this scale. Keyset pagination is the V2 optimization for large datasets.
+
+---
+
+#### `getExpense(requesterId, groupId, expenseId)`
+
+**Business Rules:**
+- Requester must be a group member — `authorize` middleware.
+- Expense must exist in the group — `NotFoundError` (IDOR-safe: `findExpenseByIdAndGroup` scopes by both).
+
+**Returns:** Full expense row.
+
+---
+
+#### `getExpenseSplits(requesterId, groupId, expenseId)`
+
+**Business Rules:**
+- Expense must exist in the group first — `NotFoundError`. This check is necessary because `findSplitsByExpense` would silently return `[]` for a non-existent expense, making it indistinguishable from "expense has no splits" (which should never happen post-creation).
+- `authorize` middleware confirms group membership.
+
+**Returns:** Array of enriched split rows.
+
+---
+
+#### `deleteExpense(requesterId, groupId, expenseId)`
+
+**Business Rules:**
+1. Expense must exist in the group — `NotFoundError`.
+2. Only `owner` or `admin` may delete, OR the `paid_by` user may delete their own expense — **`callerRole` + `expense.paid_by` check**.
+3. **[FUTURE EXTENSION — Balance Engine]:** `// await balanceService.assertZeroNetFromExpense(expenseId);` — in V1 deletion is unconditional.
+
+**Why `paid_by` can also delete:**
+The expense creator should be able to correct their own entry. Only owners/admins should be able to delete others' expenses. This is a nuanced RBAC rule that lives in the service, not the middleware.
+
+**Returns:** `{ message: 'Expense deleted.' }`.
+
+---
+
+## 5. Split Algorithms
+
+### Location: `src/algorithms/splitCalculator.js`
+
+Pure functions. No I/O. No database calls. No side effects. Input → Output only. This makes them trivially unit-testable.
+
+---
+
+### Equal Split
+
+**Determinism rule:** Participants are sorted by `userId ASC` before distribution. The first `remainder` participants (lowest user IDs) receive `baseShare + 1`. Same input → same output, always.
+
+**Algorithm:**
+```
+sorted = participants.sort((a, b) => a.userId - b.userId)
+n = sorted.length
+baseShare = Math.floor(amountPaise / n)
+remainder  = amountPaise % n
+
+splits = sorted.map((p, i) => ({
+  userId: p.userId,
+  sharePaise: baseShare + (i < remainder ? 1 : 0)
+}))
+```
+
+**Example:** 100 paise, 3 participants (userId 5, 2, 9 → sorted: 2, 5, 9)
+```
+baseShare = 33, remainder = 1
+
+userId 2: 33 + 1 = 34  ← lowest userId gets the extra paise
+userId 5: 33 + 0 = 33
+userId 9: 33 + 0 = 33
+         ─────────────
+         Σ = 100  ✓
+```
+
+**Correctness proof:**
+- `baseShare * n + remainder = floor(a/n)*n + (a mod n) = a` ✓
+- Every `sharePaise >= 0` (baseShare is non-negative; remainder < n so no index exceeds 1 extra) ✓
+- Each participant receives exactly one row ✓
+- Deterministic: sort is stable on integer keys; `userId` is unique ✓
+
+**Time complexity:** O(n log n) — dominated by sort. O(n) space for output array.
+
+**Edge cases:**
+- `n = 1`: `baseShare = amountPaise`, `remainder = 0`. Full amount to one participant. ✓
+- `amountPaise < n`: `baseShare = 0`. First `amountPaise` participants get 1 paise, rest get 0. Valid — `share_paise >= 0`. ✓
+- `amountPaise = 0`: Rejected by validator and DB CHECK — cannot reach algorithm.
+- `n = 0`: Rejected by service (INV-E7) before algorithm is called.
+
+---
+
+### Exact Split
+
+**Algorithm:** Clients supply `sharePaise` for each participant. The algorithm maps; the service verifies.
+
+```
+clientSum = participants.reduce((sum, p) => sum + p.sharePaise, 0)
+if (clientSum !== amountPaise) throw UnprocessableError  // verified BEFORE BEGIN
+
+splits = participants.map(p => ({ userId: p.userId, sharePaise: p.sharePaise }))
+```
+
+**Correctness proof:**
+- Sum equality verified before transaction opens — if violated, no DB writes occur ✓
+- Each participant receives exactly one row (UNIQUE constraint is DB-level safety net) ✓
+- `sharePaise >= 0` validated by request validator ✓
+- Determinism: client supplies the array; output order mirrors input order ✓
+
+**Time complexity:** O(n) — one pass to sum, one pass to map. O(n) space.
+
+**Edge cases:**
+- One participant has `sharePaise = 0`: Valid — they participated but owe nothing from this specific expense.
+- Negative `sharePaise`: Rejected by validator before service.
+- All shares to one participant: Mathematically valid if sum equals total.
+
+### Financial Correctness — Shared Properties
+
+For **both** strategies the following must hold:
+
+| Property | EQUAL | EXACT |
+|---|---|---|
+| Every participant gets exactly one split | ✓ sort + map | ✓ map |
+| Every `sharePaise >= 0` | ✓ `baseShare >= 0` | ✓ validator |
+| `Σ(sharePaise) = amountPaise` | ✓ mathematical proof | ✓ service pre-check |
+| Same input → same output | ✓ deterministic sort | ✓ client-supplied order |
+| No floating point | ✓ integer arithmetic only | ✓ integer arithmetic only |
+
+The invariant check inside the service (`computedSum !== amountPaise → throw`) runs for **both** strategies after computation, before BEGIN. It is a defensive assertion that makes algorithmic bugs immediately visible rather than silently writing corrupt data.
+
+---
+
+### Invariant Verification (Before BEGIN)
+
+```
+// Runs BEFORE any SQL — transaction should protect writes, not calculations.
+const computedSum = splits.reduce((acc, s) => acc + s.sharePaise, 0);
+if (computedSum !== amountPaise) {
+  // A bug in the split calculator — not a user error. Throw before opening a transaction.
+  throw new Error(`Split invariant violated: computed ${computedSum}, expected ${amountPaise}.`);
+}
+// → then BEGIN
+```
+
+---
+
+## 6. Transaction Design
+
+```
+createExpense flow:
+
+  [Pre-transaction — validation and pure computation]
+  findGroupById → 404 if missing
+  findMemberIdsByGroup → memberIds (Set<number>, one query)
+  memberIds.has(paidBy) → 403 if missing
+  uniqueness check on participants (Set.size check) → 409, no DB call
+  memberIds.has(each participant) → 403 for first non-member
+  EXACT only: Σ(sharePaise) === amountPaise → 422 if mismatch
+  computeSplits() → splits[]
+  Σ(splits) === amountPaise → throw (defensive assertion)
+
+  [Transaction — pure writes]
+  client = await getClient()
+  await client.query('BEGIN')
+
+  try {
+    [1] INSERT INTO expenses → expenseRow
+    [2] INSERT INTO expense_splits (batch, all rows one round trip) → splitRows
+    await client.query('COMMIT')
+    return { expense: expenseRow, splits: splitRows }
+  } catch (err) {
+    await client.query('ROLLBACK')
+    throw err
+  } finally {
+    client.release()
+  }
+```
+
+**Why each step:**
+1. **Pre-transaction validation first:** Everything that can be checked without a transaction is checked without a transaction. A wrong `paidBy`, duplicate participant, or sum mismatch fails fast — no BEGIN opened, no lock held.
+2. **Expense INSERT first in transaction:** FK from `expense_splits.expense_id` requires the expense row to exist.
+3. **Batch split INSERT:** One round trip for all splits. N individual INSERTs would multiply latency proportionally to participant count and extend the lock hold window.
+
+---
+
+## 7. Request Flows
+
+### `POST /groups/:groupId/expenses` — Create Expense
+
+```
+isAuthenticated
+→ authorize(['owner','admin','member'])   ← any member can record an expense
+→ validateCreateExpense
+→ expense.controller.createExpense
+→ expense.service.createExpense(req.user.id, groupId, req.body)
+  → findGroupById → 404 if missing
+  → findMembership(paidBy, groupId) → 403 if not member
+  → validate all participant memberships → 403 for first non-member
+  → check no duplicate participants → 409
+  → for EXACT: verify Σ sharePaise === amountPaise → 422
+  → BEGIN
+    → createExpense(client, ...)
+    → splitCalculator.compute(...)
+    → ASSERT Σ === amountPaise
+    → createExpenseSplitsBatch(client, splits)
+  → COMMIT
+→ 201 { expense, splits }
+```
+
+### `GET /groups/:groupId/expenses` — List Expenses
+
+```
+isAuthenticated
+→ authorize(['owner','admin','member'])
+→ validatePagination (query params)
+→ expense.controller.listExpenses
+→ expense.service.listExpenses(groupId, { page, limit })
+  → findExpensesByGroup(groupId, { limit, offset })
+  → COUNT(*) for pagination metadata
+→ 200 { expenses, pagination }
+```
+
+### `GET /groups/:groupId/expenses/:expenseId` — Get Expense
+
+```
+isAuthenticated
+→ authorize(['owner','admin','member'])
+→ validateExpenseParams
+→ expense.controller.getExpense
+→ expense.service.getExpense(groupId, expenseId)
+  → findExpenseByIdAndGroup(expenseId, groupId) → 404 if missing
+→ 200 { expense }
+```
+
+### `GET /groups/:groupId/expenses/:expenseId/splits` — Get Splits
+
+```
+isAuthenticated
+→ authorize(['owner','admin','member'])
+→ validateExpenseParams
+→ expense.controller.getExpenseSplits
+→ expense.service.getExpenseSplits(groupId, expenseId)
+  → findExpenseByIdAndGroup(expenseId, groupId) → 404 (existence + IDOR guard)
+  → findSplitsByExpense(expenseId)
+→ 200 { splits }
+```
+
+### `DELETE /groups/:groupId/expenses/:expenseId` — Delete Expense
+
+```
+isAuthenticated
+→ authorize(['owner','admin','member'])   ← middleware admits all members;
+→ validateExpenseParams                     service enforces the fine-grained rule
+→ expense.controller.deleteExpense
+→ expense.service.deleteExpense(req.user.id, req.membershipRole, groupId, expenseId)
+  → findExpenseByIdAndGroup(expenseId, groupId) → 404
+  → if callerRole === 'member' AND expense.paid_by !== requesterId → 403
+  → // [FUTURE] await balanceService.assertZeroNetFromExpense(expenseId)
+  → deleteExpense(expenseId, groupId)
+→ 200 { message: 'Expense deleted.' }
+```
+
+---
+
+## 8. Validation
+
+### Request Validation (`src/validators/expense.validator.js`)
+
+**Shape and format only. No business semantics.**
+
+#### `validateCreateExpense`
+
+| Field | Rule |
+|---|---|
+| `description` | Required. String. 1–255 chars after trim. |
+| `amountPaise` | Required. Integer. Must be > 0. Must not be a float (e.g., `99.5` rejected). |
+| `splitType` | Required. Must be one of `EQUAL`, `EXACT`. |
+| `paidBy` | Required. Positive integer (userId). |
+| `participants` | Required. Non-empty array. |
+| `participants[].userId` | Required. Positive integer. |
+| `participants[].sharePaise` | Required if `splitType === 'EXACT'`. Integer. `>= 0`. |
+
+> [!NOTE]
+> `paidBy` may equal `requesterId` (paying for yourself) or be another member. The validator does not know group membership — that is a business rule. The validator only checks it is a valid positive integer.
+
+#### `validatePagination`
+
+| Param | Rule |
+|---|---|
+| `page` | Optional. Positive integer. Defaults to 1. |
+| `limit` | Optional. Positive integer. 1–100. Defaults to 20. |
+
+#### `validateExpenseParams`
+
+| Param | Rule |
+|---|---|
+| `groupId` | Positive integer string. |
+| `expenseId` | Positive integer string. |
+
+---
+
+### Business Validation (in `expense.service.js`)
+
+| Check | Error |
+|---|---|
+| Group exists | `NotFoundError` |
+| `paidBy` is group member | `ForbiddenError` |
+| All participants are group members | `ForbiddenError` |
+| `participants.length > 0` | `UnprocessableError` |
+| No duplicate participant userIds | `ConflictError` |
+| EXACT: `Σ sharePaise === amountPaise` | `UnprocessableError` |
+| Caller can delete expense | `ForbiddenError` |
+
+---
+
+## 9. Authorization
+
+### Authorization Matrix
+
+| Operation | Owner | Admin | Member | Unauthenticated |
+|---|:---:|:---:|:---:|:---:|
+| Create Expense | ✅ | ✅ | ✅ | ❌ 401 |
+| List Expenses | ✅ | ✅ | ✅ | ❌ 401 |
+| Get Expense | ✅ | ✅ | ✅ | ❌ 401 |
+| Get Splits | ✅ | ✅ | ✅ | ❌ 401 |
+| Delete Expense | ✅ | ✅ | own only | ❌ 401 |
+
+**Key design decisions:**
+
+**Create:** Any member can record an expense. The `paidBy` field is a parameter — it does not have to be the requester. An admin can record that Alice paid, even though the admin is submitting the request. Business justification: in real groups, one person often records expenses on behalf of others. The `paidBy` must be a member — this is the group membership check, not an identity check.
+
+**Delete:** `authorize(['owner','admin','member'])` admits all members to the route. The service enforces the fine-grained rule: a plain member can only delete expenses where they are the `paid_by`. Owners and admins can delete any expense. This mirrors the same pattern used in Milestone 3 for member self-removal — the middleware establishes the minimum permission gate; the service enforces the nuance.
+
+---
+
+## 10. Error Catalogue
+
+### `POST /groups/:groupId/expenses`
+
+| Status | Message | Trigger |
+|---|---|---|
+| 400 | `Validation failed` | Missing/invalid fields, float amountPaise, invalid splitType |
+| 401 | `Unauthorized` | Not authenticated |
+| 403 | `Forbidden: Not a member of this group` | Requester not a member |
+| 403 | `paidBy user is not a member of this group` | `paidBy` is not a member |
+| 403 | `Participant {userId} is not a member of this group` | Participant not a member |
+| 404 | `Group not found` | Group does not exist |
+| 409 | `Duplicate participant in splits` | Same userId appears twice |
+| 422 | `Split amounts must sum to the total expense amount` | EXACT sum mismatch |
+| 500 | `Internal Server Error` | Transaction failure |
+
+### `GET /groups/:groupId/expenses`
+
+| Status | Message | Trigger |
+|---|---|---|
+| 400 | `Validation failed` | Invalid pagination params |
+| 401 | `Unauthorized` | Not authenticated |
+| 403 | `Forbidden` | Not a member |
+
+### `GET /groups/:groupId/expenses/:expenseId`
+
+| Status | Message | Trigger |
+|---|---|---|
+| 401 | `Unauthorized` | Not authenticated |
+| 403 | `Forbidden` | Not a member (IDOR-safe) |
+| 404 | `Expense not found` | Expense not in this group |
+
+### `GET /groups/:groupId/expenses/:expenseId/splits`
+
+| Status | Message | Trigger |
+|---|---|---|
+| 401 | `Unauthorized` | Not authenticated |
+| 403 | `Forbidden` | Not a member |
+| 404 | `Expense not found` | Expense not in this group |
+
+### `DELETE /groups/:groupId/expenses/:expenseId`
+
+| Status | Message | Trigger |
+|---|---|---|
+| 401 | `Unauthorized` | Not authenticated |
+| 403 | `Forbidden` | Not a member |
+| 403 | `You can only delete expenses you paid for` | Member deleting another's expense |
+| 404 | `Expense not found` | Expense not in this group |
+| 422 | `Cannot delete expense with outstanding balances` | **(Future)** Balance Engine check |
+
+---
+
+## 11. Performance Review
+
+### Query Counts Per Endpoint
+
+| Endpoint | Queries | Notes |
+|---|---|---|
+| `POST /groups/:groupId/expenses` | 3–4 (authorize, findGroup, membership checks) + 1 BEGIN + 1 INSERT expense + 1 batch INSERT splits + 1 COMMIT | Membership checks may be N queries for N participants — see below |
+| `GET /groups/:groupId/expenses` | 3 (authorize, SELECT expenses, COUNT) | |
+| `GET /groups/:groupId/expenses/:expenseId` | 2 (authorize, SELECT expense) | |
+| `GET /.../splits` | 3 (authorize, SELECT expense, SELECT splits+JOIN) | |
+| `DELETE /groups/:groupId/expenses/:expenseId` | 3 (authorize, SELECT expense, DELETE) | |
+
+### N+1 Risk: Participant Membership Validation
+
+The most important performance note in this milestone. For `createExpense`, validating that each participant is a group member requires checking `memberships` for each `userId`. The naive approach is N individual queries.
+
+**Proposed solution:** A single `findGroupMemberIds(groupId)` repository method:
+```sql
+SELECT user_id FROM memberships WHERE group_id = $1
+```
+Load all member IDs into a JavaScript `Set`. Then validate participants with `O(1)` Set lookups — one DB query instead of N.
+
+This is also used to validate `paidBy` in the same call. **One query validates everything.**
+
+```
+const memberIds = new Set(await membershipRepository.findGroupMemberIds(groupId))
+if (!memberIds.has(paidBy)) → ForbiddenError
+for each participant:
+  if (!memberIds.has(participant.userId)) → ForbiddenError
+```
+
+### Indexes Used
+
+| Query | Index |
+|---|---|
+| `SELECT expenses WHERE group_id ORDER BY created_at DESC` | `idx_expenses_group_id_created_at` |
+| `SELECT expense_splits WHERE expense_id` | `idx_expense_splits_expense_id` |
+| `SELECT memberships WHERE group_id` | `idx_memberships_group_id` |
+| `SELECT memberships WHERE user_id AND group_id` (authorize) | `uq_memberships_group_user` |
+
+### Pagination
+
+`GET /groups/:groupId/expenses` uses **offset pagination** with `LIMIT/OFFSET`. Standard for V1 at campus scale. Known limitation: performance degrades at large offsets (PostgreSQL still reads and discards `offset` rows). Keyset pagination (cursor-based) is the V2 upgrade path — no schema changes needed.
+
+---
+
+## 12. Future Extension Points
+
+### Balance Engine (Milestone 5)
+- Reads `expense_splits` by group: `SELECT user_id, SUM(share_paise), SUM(paid_paise) FROM ...` — no schema changes needed.
+- The `idx_expense_splits_user_id` index already exists for this query pattern.
+- No changes to the expense module needed.
+
+### Balance Check Before Delete (V2)
+- `// await balanceService.assertZeroNetFromExpense(expenseId)` stub is present in `deleteExpense`.
+- When implemented, the service imports `balanceService` and uncomments. No route, validator, or controller changes.
+
+### Idempotency (V2)
+- The `idempotency_keys` table already exists in the schema.
+- Extension point: beginning of `createExpense`, before group membership checks.
+- Client sends `Idempotency-Key` header. Service checks the table. If found, returns the cached response. If not, executes and stores. Zero architectural changes.
+
+### Percent Splits (V2)
+- Add `PERCENT` to the `split_type` CHECK constraint via a migration.
+- Add `computePercentSplit(amountPaise, participants)` to `splitCalculator.js`.
+- Add validator rule for `participants[].percent` field.
+- No other changes — the algorithm selection `switch` in the service already routes by `splitType`.
+
+### Settlement Engine (Milestone 6)
+- Reads `expense_splits` and `settlements` to compute net positions.
+- No changes to the expense module.
+
+---
+
+## 13. Security Review
+
+### IDOR
+- **`findExpenseByIdAndGroup(expenseId, groupId)`** — expense lookups are always scoped to both `expenseId` AND `groupId`. A user in group A cannot access expense 999 belonging to group B by guessing the ID, even if they know it. The repository enforces this with a `WHERE id = $1 AND group_id = $2` constraint.
+- **`authorize` middleware** — 403 (not 404) for non-members of any group, regardless of whether the group/expense exists. Same IDOR protection documented in Milestone 3.
+
+### Input Tampering
+- **`amountPaise` as float:** `99.5` would become an implicit truncation if stored. Validator must check `Number.isInteger(amountPaise)` and reject floats explicitly.
+- **`paidBy` injection:** Validated as a positive integer. Cannot inject SQL via parameterized queries.
+- **`splitType` injection:** Constrained by both validator (`enum` check) and DB CHECK constraint.
+
+### Money Overflow
+- JavaScript `Number` safely handles integers up to `2^53 - 1` (~9 quadrillion). PostgreSQL `BIGINT` max is ~9.2 × 10¹⁸. For campus-scale amounts, neither limit is reachable. The validator enforces a reasonable maximum (e.g., `amountPaise <= 100_000_00` = ₹1 lakh) to prevent absurd test inputs from masking algorithmic errors.
+- The `Σ` invariant check inside the transaction is the final guard.
+
+### Negative Values
+- `amountPaise < 0`: Rejected by validator and DB CHECK.
+- `participants[].sharePaise < 0` (EXACT): Rejected by validator. A negative share would mean the expense "pays someone" — not a valid financial concept in this model.
+
+### Duplicate Participants
+- **Service-level:** Detect duplicate `userId` in participants array before the transaction — throws `ConflictError`.
+- **DB-level:** `UNIQUE(expense_id, user_id)` is the final guard. Translated to `ConflictError` in the repository (pg code `23505`).
+
+### Race Conditions
+- Two concurrent `createExpense` calls for the same group: safe — they produce independent expense rows. No shared mutable state.
+- `deleteExpense` and concurrent `createExpense` on the same group: safe — delete only removes one row by ID.
+- Future: when the Balance Engine's delete pre-check is added, it must run inside a transaction with a row lock (`SELECT FOR UPDATE` on the expense row) to prevent a concurrent settlement from racing past the balance check.
+
+---
+
+## 14. Interview Discussion
+
+The five highest-value topics from this milestone:
+
+**1. The Split Sum Invariant (INV-E8)**
+Why is it enforced in the service and not the database? Because `CHECK` constraints cannot aggregate across rows. The database sees each row independently — it cannot know that `SUM(share_paise) = expenses.amount_paise` without a trigger or deferred constraint. We enforce it in application code, inside a transaction, and use the DB constraint on `share_paise >= 0` as a partial safety net. The full invariant is application-owned.
+
+**2. Equal Split Remainder Distribution**
+The algorithm is deterministic, operates in pure integer arithmetic, and provably produces a correct sum. The ability to explain `baseShare = floor(amount/n)` and `remainder = amount % n` with a concrete example (100 paise, 3 people → 34/33/33) demonstrates both algorithmic thinking and financial precision.
+
+**3. Why Batch INSERT for Splits**
+N individual INSERTs inside a transaction = N round trips to PostgreSQL. A single multi-value INSERT = one round trip. For a financial system that must be ACID-compliant, every round trip extends the transaction hold time (and therefore the lock duration on rows). Batch INSERT minimizes lock contention.
+
+**4. Immutability as a Design Decision**
+Expenses are financial facts. Once recorded, they cannot change — only be deleted (as a V1 concession) or reversed (the proper V2 approach). The absence of `updated_at` on `expenses` and `expense_splits` is intentional, not an oversight. An auditor reading the table at any point in time sees the same facts as the system.
+
+**5. IDOR via `findExpenseByIdAndGroup`**
+A lookup of `WHERE id = $1` is dangerous in a multi-tenant system. `WHERE id = $1 AND group_id = $2` scopes the result to resources the requester is authorized for. This prevents a member of group A from accessing expense records of group B by guessing sequential IDs.
+
+---
+
+## 15. Self Review
+
+### Architectural Violations Found
+
+**None.** Every layer stays within its boundary:
+- Validator: shape only. `participants[].sharePaise >= 0` is a shape rule, not a business rule.
+- Service: business rules (membership checks, sum invariant, delete authorization).
+- Repository: SQL only.
+- Controller: HTTP in/out.
+
+### Potential Duplicated Logic
+
+**`paidBy` membership check and participant membership check** both query the `memberships` table. Addressed by the proposed `findGroupMemberIds(groupId)` method — one query, a Set, and O(1) lookups for all subsequent membership validation. This method must be added to `src/repositories/membership.repository.js`.
+
+### Leaky Abstractions
+
+**`deleteExpense` authorization in service vs. middleware:**
+The delete rule (`owner/admin can delete any; member can only delete their own`) cannot be expressed in the generic `authorize` middleware without business context (specifically `expense.paid_by`). Therefore it correctly lives in the service. The route uses `authorize(['owner','admin','member'])` as the minimum gate, and the service applies the fine-grained check. This is the same established pattern from Milestone 3.
+
+**Pagination `total` count:** Two queries per `listExpenses` call (data + count). This is standard and acceptable. Document it explicitly in the service as a known cost, not a hidden query.
+
+### Future Maintenance Issues
+
+**Percent splits:** When `PERCENT` is added, the validator must be extended to validate `participants[].percent` (sum to 100, each >= 0). The algorithm lives in `splitCalculator.js`. The service `switch` on `splitType` gains one new case. All changes are localized — no cross-module impact.
+
+**Idempotency:** When added, the service method signature gains an optional `idempotencyKey` parameter. The controller extracts `req.headers['idempotency-key']` and passes it. No other layers change.
+
+### Corrections Before Implementation
+
+1. **Add `findGroupMemberIds(groupId)` to `membership.repository.js`** — this was identified in the N+1 analysis and must be planned before implementation, not retrofitted.
+2. **Add `UnprocessableError` (422) to `AppError.js`** — needed for sum-mismatch and empty-participants errors. Currently missing from the error hierarchy.
+3. **`paidBy` equality check:** Decide whether `paidBy` must be in the `participants` array. Business logic: if you paid, you likely owe nothing (your share is 0 or you're owed money net) — but the system does not mandate this. In V1, `paidBy` does NOT need to appear in `participants`. The Balance Engine handles net computation. Document this decision explicitly.
+
+---
+
+> [!IMPORTANT]
+> **Plan approved — proceeding to implementation.**
+> All five decisions confirmed:
+> 1. #### `findMemberIdsByGroup(groupId)` _(added to `membership.repository.js`)_
+- **Input:** `groupId`.
+- **SQL:** `SELECT user_id FROM memberships WHERE group_id = $1`
+- **Output:** `Set<number>` — all member userIds parsed to Number (pg returns BIGINT as string; parsing ensures consistent `Set.has()` lookups against Number inputs from req.body).
+- **Why `Set` return type:** Callers validate `paidBy` and every participant in O(1) using `memberIds.has()`. One DB query replaces N individual membership existence checks — the single most impactful performance decision in this milestone.
+- **Naming convention:** `find<Entity>By<Condition>` — consistent with `findUserByEmail`, `findGroupsForUser`, `findMembership`.
+> 2. `UnprocessableError` (422) added to `AppError.js`.
+> 3. `paidBy` is NOT required in participants — payment and consumption are orthogonal.
+> 4. Delete: middleware coarse gate, service enforces owner/admin/paid_by distinction.
+> 5. No maximum `amountPaise` cap — trust BIGINT and positive integer validation.
+>
+> Additional refinements applied:
+> 6. Duplicate participants detected pre-transaction via `Set.size` check (no DB call needed).
+> 7. Equal split remainder goes to participants sorted `userId ASC` — deterministic, repeatable.
+> 8. Invariant check runs BEFORE BEGIN — transaction is a pure write sequence.
+> 9. `computeEqualSplits()` and `computeExactSplits()` as named exports in `splitCalculator.js` — clean extension point for PERCENT in V2.
+> 10. Financial correctness proof documented for both strategies.

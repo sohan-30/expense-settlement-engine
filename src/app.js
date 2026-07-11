@@ -14,6 +14,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import authRoutes from './routes/auth.routes.js';
 import groupRoutes from './routes/group.routes.js';
 import expenseRoutes from './routes/expense.routes.js';
+import balanceRoutes from './routes/balance.routes.js';
 import dbPool from './config/database.js'; // imported to check db connection on health endpoint
 
 // Resolve __dirname in ES Modules
@@ -63,6 +64,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use('/auth', authRoutes);
 app.use('/groups', groupRoutes);
 app.use('/groups/:groupId/expenses', expenseRoutes);
+app.use('/groups/:groupId', balanceRoutes);
 
 app.get('/health', async (req, res) => {
   let dbStatus = 'DISCONNECTED';
