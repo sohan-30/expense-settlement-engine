@@ -56,3 +56,13 @@ export class ForbiddenError extends AppError {
     super(message, 403);
   }
 }
+
+// 422 — The request is well-formed but violates a financial or business invariant.
+// Used when: split sum ≠ expense total, empty participants, etc.
+// Distinct from 400 (bad shape) — the JSON is valid, types are correct, but the
+// business rule cannot be satisfied with the provided values.
+export class UnprocessableError extends AppError {
+  constructor(message) {
+    super(message, 422);
+  }
+}

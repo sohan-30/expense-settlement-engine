@@ -90,3 +90,25 @@ export const deleteMembership = async (groupId, userId) => {
   );
   return rows.length > 0 ? rows[0] : null;
 };
+
+/**
+ * Load all member userIds for a group into a Set.
+ *
+ * Why this exists:
+ * createExpense must validate that paidBy + every participant is a group member.
+ * N individual findMembership() calls = N DB roundtrips. This method pays the
+ * cost once: one query, O(1) Set.has() lookups for all subsequent checks.
+ *
+ * Why Set<number> (not string):
+ * pg returns BIGINT columns as strings. Request body contains parsed JSON numbers.
+ * Parsing to Number ensures Set.has(userId) works without type coercion surprises.
+ *
+ * @returns {Set<number>}
+ */
+export const findMemberIdsByGroup = async (groupId) => {
+  const { rows } = await query(
+    'SELECT user_id FROM memberships WHERE group_id = $1',
+    [groupId]
+  );
+  return new Set(rows.map(r => Number(r.user_id)));
+};
