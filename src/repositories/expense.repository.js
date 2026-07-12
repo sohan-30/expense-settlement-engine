@@ -157,14 +157,17 @@ export const deleteExpense = async (expenseId, groupId) => {
  * A member who only has split shares (never paid) is in `owed` but not `paid`.
  * FULL OUTER JOIN + COALESCE handles both. LEFT JOIN would silently drop one case.
  *
+ * Accepts an optional pg client for use inside a transaction.
+ * Object destructuring allows future extension without signature changes.
+ *
  * IDOR safety: both CTEs filter by group_id — scoped at the SQL level.
  *
+ * @param {{ groupId: number|string, client?: object }} options
  * @returns {Array<{ user_id: string, total_paid: string, total_share: string }>}
  *          pg returns BIGINT as strings — caller converts to Number.
  */
-export const findExpenseAggregates = async (groupId) => {
-  const { rows } = await query(
-    `WITH paid AS (
+export const findExpenseAggregates = async ({ groupId, client } = {}) => {
+  const sql = `WITH paid AS (
        SELECT paid_by AS user_id, SUM(amount_paise) AS total_paid
        FROM expenses
        WHERE group_id = $1
@@ -183,9 +186,11 @@ export const findExpenseAggregates = async (groupId) => {
        COALESCE(o.total_share, 0)     AS total_share
      FROM paid p
      FULL OUTER JOIN owed o ON p.user_id = o.user_id
-     ORDER BY user_id ASC`,
-    [groupId]
-  );
+     ORDER BY user_id ASC`;
+  const params = [groupId];
+  const { rows } = client
+    ? await client.query(sql, params)
+    : await query(sql, params);
   return rows;
 };
 

@@ -51,17 +51,23 @@ export const createMembership = async (client, { groupId, userId, role }) => {
  * Fetch all memberships for a group, joined with user details.
  * Single JOIN query — avoids N+1 lookups for user name/email.
  *
+ * Accepts an optional pg client for use inside a transaction.
+ * Object destructuring allows future extension (tenantId, traceId, etc.)
+ * without signature changes.
+ *
+ * @param {{ groupId: number|string, client?: object }} options
  * @returns {Array<{ id, user_id, role, joined_at, name, email }>}
  */
-export const findMembersByGroup = async (groupId) => {
-  const { rows } = await query(
-    `SELECT m.id, m.user_id, m.role, m.joined_at, u.name, u.email
+export const findMembersByGroup = async ({ groupId, client } = {}) => {
+  const sql = `SELECT m.id, m.user_id, m.role, m.joined_at, u.name, u.email
      FROM memberships m
      JOIN users u ON m.user_id = u.id
      WHERE m.group_id = $1
-     ORDER BY m.joined_at ASC`,
-    [groupId]
-  );
+     ORDER BY m.joined_at ASC`;
+  const params = [groupId];
+  const { rows } = client
+    ? await client.query(sql, params)
+    : await query(sql, params);
   return rows;
 };
 
@@ -111,4 +117,36 @@ export const findMemberIdsByGroup = async (groupId) => {
     [groupId]
   );
   return new Set(rows.map(r => Number(r.user_id)));
+};
+
+/**
+ * Acquire exclusive row-level locks on the membership rows of the specified users.
+ *
+ * Why membership rows as the lock target:
+ * Settlements cannot lock non-existent rows. Locking the entire table would
+ * serialize all group operations globally. Membership rows are stable, durable,
+ * and uniquely identify every participant in every financial interaction.
+ *
+ * Deadlock prevention — ORDER BY user_id ASC:
+ * All transactions acquire locks in the same total order. A circular wait
+ * (the Coffman precondition for deadlock) cannot form when lock acquisition
+ * order is consistent across all concurrent transactions.
+ *
+ * If either userId is not a member of the group, no row is returned for them.
+ * The caller MUST verify that both rows were returned.
+ *
+ * @param {{ client: object, groupId: number|string, userIds: number[] }} options
+ * @returns {Array<{ id, user_id }>}
+ */
+export const lockMembershipRows = async ({ client, groupId, userIds }) => {
+  // Sort here as well — defensive guarantee even if caller passes unsorted
+  const sortedIds = [...userIds].sort((a, b) => a - b);
+  const { rows } = await client.query(
+    `SELECT id, user_id FROM memberships
+     WHERE group_id = $1 AND user_id = ANY($2)
+     ORDER BY user_id ASC
+     FOR UPDATE`,
+    [groupId, sortedIds]
+  );
+  return rows;
 };

@@ -65,21 +65,42 @@ const buildLedgerRows = (members, expenseAgg, settlementAgg) => {
 /**
  * Compute net balances for all group members.
  *
- * Fires three domain repository queries in parallel (Promise.all).
- * Wall-clock time = max(q1, q2, q3), not q1 + q2 + q3.
+ * Accepts an optional pg client for transaction-scoped reads inside the
+ * settlement flow (Milestone 6). Object destructuring allows future extension.
+ *
+ * When client is provided (inside a settlement transaction):
+ *   Uses sequential await calls — a pg client is a single sequential TCP
+ *   connection. Promise.all on the same client would interleave queries
+ *   and produce undefined behavior. Correctness > performance.
+ *
+ * When client is absent (balance endpoints, pool context):
+ *   Uses Promise.all — three parallel queries on independent pool connections.
+ *   Wall-clock time = max(q1, q2, q3), not q1 + q2 + q3.
  *
  * Exposed as a named public method so SettlementService (Milestone 6)
- * can call balanceService.computeBalances(groupId) to verify debt
- * before recording a settlement — without duplicating the balance pipeline.
+ * can call balanceService.computeBalances(groupId, { client }) to verify
+ * debt inside the lock window — without duplicating the balance pipeline.
  *
+ * @param {number|string} groupId
+ * @param {{ client?: object }} options
  * @returns {Array<{userId: number, name: string, netBalance: number}>}
  */
-export const computeBalances = async (groupId) => {
-  const [members, expenseAgg, settlementAgg] = await Promise.all([
-    membershipRepository.findMembersByGroup(groupId),
-    expenseRepository.findExpenseAggregates(groupId),
-    settlementRepository.findSettlementAggregates(groupId),
-  ]);
+export const computeBalances = async (groupId, { client } = {}) => {
+  let members, expenseAgg, settlementAgg;
+
+  if (client) {
+    // Sequential — pg client is single-connection; no parallelism possible.
+    members       = await membershipRepository.findMembersByGroup({ groupId, client });
+    expenseAgg    = await expenseRepository.findExpenseAggregates({ groupId, client });
+    settlementAgg = await settlementRepository.findSettlementAggregates({ groupId, client });
+  } else {
+    // Parallel — independent pool connections, no transaction context.
+    [members, expenseAgg, settlementAgg] = await Promise.all([
+      membershipRepository.findMembersByGroup({ groupId }),
+      expenseRepository.findExpenseAggregates({ groupId }),
+      settlementRepository.findSettlementAggregates({ groupId }),
+    ]);
+  }
 
   const ledgerRows = buildLedgerRows(members, expenseAgg, settlementAgg);
   const balances = calculateBalances(ledgerRows);

@@ -108,8 +108,9 @@ export const updateGroup = async (groupId, { name }) => {
  * This prevents group ID enumeration by unauthenticated or non-member users.
  */
 export const getMembers = async (groupId) => {
-  return membershipRepository.findMembersByGroup(groupId);
+  return membershipRepository.findMembersByGroup({ groupId });
 };
+
 
 /**
  * Add a user to a group.
