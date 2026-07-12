@@ -72,12 +72,12 @@ export const insertIdempotencyKey = async (client, { key, userId, requestHash, e
  * @param {string} key
  * @param {object} responseBody - The full JSON response to cache
  */
-export const completeIdempotencyKey = async (client, key, responseBody) => {
+export const completeIdempotencyKey = async (client, key, userId, responseBody) => {
   await client.query(
     `UPDATE idempotency_keys
-     SET status = 'completed', response_body = $2
-     WHERE key = $1`,
-    [key, responseBody]
+     SET status = 'completed', response_body = $3
+     WHERE key = $1 AND user_id = $2`,
+    [key, userId, responseBody]
   );
 };
 
@@ -89,9 +89,9 @@ export const completeIdempotencyKey = async (client, key, responseBody) => {
  * @param {object} client - pg transaction client (required)
  * @param {string} key
  */
-export const deleteIdempotencyKey = async (client, key) => {
+export const deleteIdempotencyKey = async (client, key, userId) => {
   await client.query(
-    'DELETE FROM idempotency_keys WHERE key = $1',
-    [key]
+    'DELETE FROM idempotency_keys WHERE key = $1 AND user_id = $2',
+    [key, userId]
   );
 };

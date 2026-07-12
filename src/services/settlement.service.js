@@ -63,10 +63,13 @@ const buildRequestHash = ({ groupId, toUserId, amountPaise }) => {
  * @returns {{ action: 'replay'|'conflict'|'retry', responseBody?: object }}
  */
 const handleExistingKey = async (client, existingKey, requestHash) => {
-  if (existingKey.status === 'completed') {
+  if (existingKey.status === 'completed' || existingKey.status === 'processing') {
     if (existingKey.request_hash !== requestHash) {
       throw new ConflictError('Idempotency key reused with a different request payload.');
     }
+  }
+
+  if (existingKey.status === 'completed') {
     return { action: 'replay', responseBody: existingKey.response_body };
   }
 
@@ -76,7 +79,7 @@ const handleExistingKey = async (client, existingKey, requestHash) => {
 
   // status === 'failed': retryable
   // The underlying cause (e.g., insufficient debt) may have resolved.
-  await idempotencyRepository.deleteIdempotencyKey(client, existingKey.key);
+  await idempotencyRepository.deleteIdempotencyKey(client, existingKey.key, existingKey.user_id);
   return { action: 'retry' };
 };
 
@@ -229,7 +232,7 @@ export const createSettlement = async (requesterId, groupId, { toUserId, amountP
     };
 
     // [8] Mark idempotency key completed — single atomic UPDATE (status + response_body)
-    await idempotencyRepository.completeIdempotencyKey(client, idempotencyKey, responseBody);
+    await idempotencyRepository.completeIdempotencyKey(client, idempotencyKey, fromUserId, responseBody);
 
     await client.query('COMMIT');
 

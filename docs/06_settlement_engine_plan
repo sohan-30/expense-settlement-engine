@@ -1,0 +1,611 @@
+# Settlement Engine Implementation Plan — Milestone 6
+**Status:** Awaiting Approval  
+**Version:** 2
+
+---
+
+## 1. Domain Model
+
+### What a Settlement Is
+
+A settlement is an **immutable historical record** that `from_user` physically transferred `amount_paise` to `to_user` within a group. It is a financial fact. It cannot be edited or deleted.
+
+### Settlement Repository Immutability
+
+`settlementRepository` follows the same immutability contract as `expenseRepository`:
+
+| Operation | Allowed |
+|---|---|
+| `INSERT` | ✅ |
+| `SELECT` | ✅ |
+| `UPDATE` | ❌ Never |
+| `DELETE` | ❌ Never |
+
+Settlements are append-only. The only mutable entity in this milestone is `idempotency_keys` (status transitions). The settlements table itself is untouched after the initial INSERT.
+
+### The Net Balance Model
+
+Settlements validate against **net balances**, not pairwise debts. At any point:
+
+```
+netBalance(user) = total_paid − total_share + total_received − total_sent
+```
+
+If Alice's `netBalance = +500`, she is owed 500 paise in aggregate. From whom, in what combination — the system does not track this. The correct validation rule:
+
+> The `from_user`'s netBalance must be negative (they owe money, net), and the amount must not exceed |netBalance|. The `to_user`'s netBalance must be positive (they are owed money, net).
+
+Checking "Bob owes Alice exactly X" is wrong because:
+1. The system stores no pairwise debts.
+2. The Balance Engine's `simplifyDebts` output is a suggestion, not a constraint.
+3. Partial payments to any creditor are legitimate.
+4. Overpayments could be approved on a different key rotation.
+
+---
+
+## 2. Design Question: `computeBalances()` vs. `findBalancesForUsers()`
+
+**Decision: Use `BalanceService.computeBalances(groupId, { client })` directly.**
+
+The question: should we fetch all group balances and filter in JavaScript, or write a targeted query for just the two relevant users?
+
+**Analysis:**
+
+| Criterion | `computeBalances()` full fetch | `findBalancesForUsers()` targeted |
+|---|---|---|
+| Simplicity | ✅ Reuses existing pipeline | ❌ Requires new repository method + service method |
+| Reuse | ✅ Exact same path as GET /balances | ❌ Duplicates balance logic |
+| Performance | ✅ O(U) rows, U ≤ 20 members | ⚠️ Saves 18 rows network — negligible |
+| Correctness | ✅ Invariant assertion (`Σ = 0`) runs automatically | ❌ Would need separate assertion |
+| Testability | ✅ Already tested | ❌ New code surface |
+
+**Conclusion:** Groups are 3–20 members. The marginal cost of fetching 18 extra balance rows inside a transaction is measured in microseconds. Reuse beats micro-optimization at this scale. `computeBalances()` is the correct choice — it follows the same philosophy established in Milestones 4 and 5: optimize for clarity and correctness first.
+
+---
+
+## 3. Idempotency: Formal State Machine
+
+### Status Codes (Frozen)
+
+| Situation | HTTP Status | Reason |
+|---|---|---|
+| Key already completed — same payload | 200 OK | Idempotent replay; response from cache |
+| Key in 'processing' state | 409 Conflict | Concurrent duplicate; signal: retry later |
+| Same key, different request hash | 409 Conflict | Client error — key reuse with different payload |
+| Validation failure (debt, amount) | 422 Unprocessable Entity | Semantically invalid business request |
+| Not a group member | 403 Forbidden | Authorization failure |
+| New settlement | 201 Created | First successful execution |
+
+> [!NOTE]
+> HTTP 425 (Too Early) is explicitly excluded. It refers to TLS Early Data — an unrelated transport concern. Using it for application-level idempotency conflicts would cause confusion. 409 is the correct signal for "duplicate in-flight request."
+
+### Formal State Machine
+
+```
+                     ┌──────────────┐
+                     │   [START]    │
+                     │  No record   │
+                     └──────┬───────┘
+                            │ INSERT (status='processing')
+                            ▼
+                    ┌───────────────┐
+                    │  processing   │◄────────────────────────────┐
+                    └──────┬────────┘                             │
+                           │                                      │ DELETE + re-INSERT
+               ┌───────────┼────────────┐                        │
+               │           │            │                         │
+               ▼           ▼            ▼                         │
+          COMMIT        ROLLBACK    Server Crash           ┌──────┴───────┐
+               │           │            │                  │   failed     │
+               │           │            │                  └──────────────┘
+               ▼           ▼            ▼                         ▲
+        ┌──────────┐  ┌─────────┐ ┌────────┐                     │
+        │completed │  │ failed  │ │[gone]  │ (tx rolled back)     │ Business error
+        └──────────┘  └────┬────┘ └────┬───┘                     │ (validation fail)
+               │           │           │                          │
+               ▼           │           ▼                          │
+        Return cached       └──────────────────────────────────────
+        response (200)      Client retries → sees no record → fresh execution
+        (immutable)
+```
+
+**State Transition Rules:**
+
+| From | Event | To | Notes |
+|---|---|---|---|
+| (none) | First request | `processing` | INSERT inside transaction |
+| `processing` | COMMIT succeeds | `completed` | UPDATE inside same transaction |
+| `processing` | ROLLBACK / crash | (gone) | Row was inside transaction; auto-removed |
+| `processing` | Business error (422) | `failed` | ROLLBACK; then explicit UPDATE |
+| `completed` | Any request | `completed` | Return cached; never transition |
+| `failed` | Client retries | `processing` | DELETE old row, INSERT fresh |
+
+> [!IMPORTANT]
+> `completed` is a **terminal state** — it never transitions. This mirrors the immutability of the settlement itself.
+
+### Response Body Caching (Stripe-Style)
+
+When a key reaches `completed`, the full JSON response is stored in `response_body JSONB`. On replay:
+
+1. Fetch the row.
+2. Read `response_body`.
+3. Return it directly as the HTTP response body.
+4. Return **200 OK** (not 201 — no new resource was created).
+
+The client receives an **identical, byte-for-byte payload** to the original response. This is the Stripe idempotency contract. No re-execution, no re-computation, no re-validation.
+
+---
+
+## 4. Repository Design
+
+### Client-Passthrough Pattern: Object Destructuring
+
+All repository methods that participate in the settlement transaction use object destructuring for their options parameter. This is future-proof — adding `tenantId`, `traceId`, or a `timeout` later requires no signature change.
+
+```js
+// ✅ Future-proof
+findExpenseAggregates({ groupId, client })
+findSettlementAggregates({ groupId, client })
+findMembersByGroup({ groupId, client })
+```
+
+When `client` is provided, the method executes against that client (inside the transaction). When `client` is absent (`undefined`), it falls back to the shared pool. This is the same pattern used by `createMembership(client, {...})` — already proven in this codebase.
+
+**Repository methods requiring client support:**
+
+| Repository | Method | Change |
+|---|---|---|
+| `membership.repository.js` | `findMembersByGroup` | Add `{ groupId, client? }` |
+| `membership.repository.js` | `lockMembershipRows` | New — `{ client, groupId, userIds }` |
+| `expense.repository.js` | `findExpenseAggregates` | Add `{ groupId, client? }` |
+| `settlement.repository.js` | `findSettlementAggregates` | Add `{ groupId, client? }` |
+| `settlement.repository.js` | `insertSettlement` | New — always with client |
+| `settlement.repository.js` | `findSettlementsByGroup` | New — paginated list |
+| `settlement.repository.js` | `countSettlementsByGroup` | New — for pagination metadata |
+| `idempotency.repository.js` | All methods | New file — always with client |
+
+### `BalanceService.computeBalances(groupId, { client }?)`
+
+```
+computeBalances(groupId, { client } = {})
+```
+
+When `client` is provided (settlement transaction):
+- Uses **sequential `await`** calls — not `Promise.all`.
+- Reason: a pg client is a single sequential connection. `Promise.all` on the same client would interleave queries and produce undefined behavior.
+
+When `client` is absent (balance endpoints):
+- Uses `Promise.all` on pool connections (current behavior — unchanged).
+
+This is a critical correctness constraint, not a style preference.
+
+### `lockMembershipRows({ client, groupId, userIds })`
+
+```sql
+SELECT id FROM memberships
+WHERE group_id = $1 AND user_id = ANY($2)
+ORDER BY user_id ASC
+FOR UPDATE
+```
+
+`$2` is the array `[fromUser, toUser]`. Sorted before being passed in to guarantee consistent lock ordering regardless of input order.
+
+---
+
+## 5. Validation: Outside vs. Inside the Transaction
+
+A clear boundary between the two validation phases is both architecturally correct and highly interview-friendly.
+
+### Phase 1: Outside the Transaction (Validator / Controller)
+
+Validates the **shape and format** of the request. No DB access. No locks. Fast-fail before acquiring any resources.
+
+| Check | Error | Layer |
+|---|---|---|
+| `X-Idempotency-Key` header present | 400 | Validator |
+| Header value is valid UUID format | 400 | Validator |
+| `toUserId` is a positive integer | 400 | Validator |
+| `amountPaise` is a positive integer | 400 | Validator |
+| `toUserId !== fromUserId` | 400 | Validator |
+
+### Phase 2: Inside the Transaction (Service Layer, Under Locks)
+
+Validates **business semantics** against the current, locked state of the ledger. Runs after lock acquisition.
+
+| Check | Error | Notes |
+|---|---|---|
+| `from_user` is a group member | 403 | Verified by `lockMembershipRows` — if no row returned, user not in group |
+| `to_user` is a group member | 403 | Same — locks both rows |
+| `from_user.netBalance < 0` | 422 | They owe money (net) |
+| `amountPaise ≤ |from_user.netBalance|` | 422 | Does not overpay |
+| `to_user.netBalance > 0` | 422 | Payee has an outstanding claim |
+| `Σ(netBalance) === 0` before INSERT | 500 (internal) | Financial invariant assertion — defense against bugs |
+
+**Why this split matters for interviews:**  
+"Validators validate shape. Services enforce business policy." — This is the architectural principle established in Milestone 1 and enforced consistently throughout. It is especially important here because the balance-based validations require a lock to be meaningful. Running them before the lock would create a TOCTOU race.
+
+---
+
+## 6. Complete Transaction Boundary
+
+```
+BEGIN (acquire pg client from pool)
+
+[1] SELECT idempotency_keys WHERE key=$1 AND user_id=$2
+     → If found:
+         status='completed' → RETURN cached response_body (200). No COMMIT needed.
+         status='processing' → RETURN 409. No COMMIT needed.
+         status='failed' → DELETE the row, continue as new request.
+     → If not found: continue.
+
+[2] INSERT INTO idempotency_keys
+      (key, user_id, request_hash, status='processing', expires_at=now()+24h)
+     → On 23505 (concurrent duplicate):
+         Fetch existing row, branch by status (same as [1]).
+
+[3] SELECT id FROM memberships
+      WHERE group_id=$1 AND user_id = ANY([fromUser, toUser])
+      ORDER BY user_id ASC
+      FOR UPDATE
+     → Verify both rows returned. If either missing → 403 (user not a group member).
+     → Deadlock-safe: total order on user_id ASC eliminates circular wait.
+
+[4] computeBalances(groupId, { client })   ← sequential awaits, same client
+     → findMembersByGroup({ groupId, client })
+     → findExpenseAggregates({ groupId, client })
+     → findSettlementAggregates({ groupId, client })
+     → calculateBalances(ledgerRows)
+     → ASSERT Σ(netBalance) === 0  ← invariant checkpoint 1
+
+[5] Validate business rules against locked snapshot:
+     from_user.netBalance < 0 → else 422
+     amountPaise ≤ |from_user.netBalance| → else 422
+     to_user.netBalance > 0 → else 422
+     ASSERT Σ(netBalance) === 0  ← invariant checkpoint 2 (before write)
+
+[6] INSERT INTO settlements
+      (group_id, from_user, to_user, amount_paise, created_by)
+      RETURNING *
+
+[7] Build response payload: { settlement: { id, groupId, fromUser, toUser, amountPaise, createdAt } }
+
+[8] UPDATE idempotency_keys
+      SET response_body=$1   ← store response FIRST
+      WHERE key=$2
+
+[9] UPDATE idempotency_keys
+      SET status='completed'  ← mark completed AFTER response is stored
+      WHERE key=$2
+
+    [Note: [8] and [9] are a single UPDATE statement in practice:
+     SET status='completed', response_body=$1
+     The ordering within a single SQL statement is atomic — both columns
+     are written atomically. The two-step description conveys the intent:
+     a response_body=NULL completed row must never exist.]
+
+COMMIT
+→ Return 201 Created with the response built in [7]
+```
+
+> [!IMPORTANT]
+> Step [8]/[9] must atomically set **both** `status='completed'` and `response_body=<json>` in a single `UPDATE` statement. If status were set to `completed` before the response body was stored (even for one millisecond in a multi-statement approach), a concurrent retry could read `status=completed` but find `response_body=NULL` and crash. One atomic UPDATE eliminates this entirely.
+
+---
+
+## 7. Isolation Level: READ COMMITTED + Our Own Serialization Point
+
+### Why Not SERIALIZABLE?
+
+`SERIALIZABLE` would serialize conflicting transactions automatically using predicate locks. But:
+
+1. We already created our own serialization point through the membership row locks. Concurrent settlements on overlapping user pairs are serialized exactly where we need them to be — at the `SELECT FOR UPDATE` step.
+2. `SERIALIZABLE` would add overhead for ALL transactions (predicate lock tracking), including cases with zero actual conflict (Alice-Bob and Charlie-Dave settling simultaneously).
+3. `SERIALIZABLE` failures produce error code `40001` and require application-level retry logic with exponential backoff — complexity for no additional safety.
+
+### The Key Interview Statement
+
+> "We are not using SERIALIZABLE because we already created our own serialization point through membership row locks. Concurrent settlements on overlapping users are serialized by `SELECT FOR UPDATE ORDER BY user_id ASC`. Settlements on non-overlapping user pairs run in parallel — exactly the behavior we want. We traded the general overhead of SERIALIZABLE for precise, manually-managed serialization."
+
+### READ COMMITTED + FOR UPDATE
+
+Under `READ COMMITTED`:
+- Each statement sees committed data at the time of execution.
+- `FOR UPDATE` adds exclusive locks: no concurrent transaction can write to locked rows until we COMMIT or ROLLBACK.
+
+After step [3] (lock acquisition), our snapshot is stable: no other settlement transaction involving locked users can commit until we release. `computeBalances` reads this stable snapshot. Validation runs on this stable snapshot. The INSERT writes into a world where balances are exactly as we computed them.
+
+---
+
+## 8. Sequence Diagrams
+
+### 8.1 Normal Settlement
+
+```
+Client       API            SettlementService          DB
+  │            │                    │                   │
+  ├─POST──────>│                    │                   │
+  │ Key: abc   │─createSettlement()>│                   │
+  │            │                    ├─BEGIN─────────────>│
+  │            │                    ├─SELECT idempotency>│ (none found)
+  │            │                    ├─INSERT processing──>│
+  │            │                    ├─SELECT FOR UPDATE──>│ (locks acquired)
+  │            │                    ├─computeBalances()──>│ (sequential reads)
+  │            │                    │<──────balances──────│
+  │            │                    ├─validate()          │
+  │            │                    ├─INSERT settlement──>│
+  │            │                    ├─UPDATE completed───>│ (+ response_body)
+  │            │                    ├─COMMIT─────────────>│
+  │<─201───────│<───{settlement}────│                   │
+```
+
+### 8.2 Duplicate Request (Completed Key — Cache Replay)
+
+```
+Client       API            SettlementService          DB
+  │            │                    │                   │
+  ├─POST──────>│ (retry, key: abc)  │                   │
+  │            │─createSettlement()>│                   │
+  │            │                    ├─BEGIN─────────────>│
+  │            │                    ├─SELECT idempotency>│
+  │            │                    │<──status=completed─│ (+ response_body)
+  │            │                    ├─ROLLBACK───────────>│ (nothing to write)
+  │<─200───────│<──cached response──│                   │
+  │ (identical payload)             │                   │
+```
+
+### 8.3 Concurrent Settlements on Overlapping Users (Lock Serialization)
+
+```
+T1: Alice→Bob                              T2: Alice→Charlie
+    │                                            │
+    ├─BEGIN                                      ├─BEGIN
+    ├─INSERT idempotency(key=1, processing)      ├─INSERT idempotency(key=2, processing)
+    ├─SELECT FOR UPDATE                          │
+    │  WHERE user_id IN (Alice=1, Bob=2)         ├─SELECT FOR UPDATE
+    │  ORDER BY user_id ASC                      │  WHERE user_id IN (Alice=1, Charlie=3)
+    │ [Alice locked, Bob locked]                 │  ORDER BY user_id ASC
+    ├─computeBalances(client) → balances         │ [BLOCKED — Alice locked by T1]
+    ├─validate + INSERT settlement(Alice→Bob)    │
+    ├─UPDATE idempotency(key=1, completed)       │
+    ├─COMMIT                                     │ [UNBLOCKED — locks released]
+                                                 │ [Alice locked, Charlie locked]
+                                                 ├─computeBalances(client)
+                                                 │  [sees T1's committed settlement]
+                                                 │  [Alice balance is now smaller]
+                                                 ├─validate → passes or 422
+                                                 ├─INSERT or ROLLBACK
+                                                 ├─COMMIT
+```
+
+### 8.4 Crash Recovery (Why processing Must Be Inside the Transaction)
+
+```
+Client       API            SettlementService          DB
+  │            │                    │                   │
+  ├─POST──────>│ (key: abc)         │                   │
+  │            │─createSettlement()>│                   │
+  │            │                    ├─BEGIN─────────────>│
+  │            │                    ├─INSERT processing──>│ (inside transaction!)
+  │            │                    ├─SELECT FOR UPDATE──>│
+  │            │                    ├─computeBalances()──>│
+  │            │         💥 Server crashes here          │
+  │            │                    │                   │
+  │            │             [PostgreSQL auto-ROLLBACK]  │
+  │            │             processing row: GONE        │
+  │            │             (transaction never committed)│
+  │            │                    │                   │
+  │ [no response received]          │                   │
+  │            │                    │                   │
+  ├─POST──────>│ (retry, key: abc)  │                   │
+  │            │─createSettlement()>│                   │
+  │            │                    ├─BEGIN─────────────>│
+  │            │                    ├─SELECT idempotency>│ (no row found — was rolled back)
+  │            │                    ├─INSERT processing──>│ (fresh execution)
+  │            │                    ├─[full flow]────────>│
+  │            │                    ├─COMMIT─────────────>│
+  │<─201───────│<──{settlement}─────│                   │
+```
+
+**Why this diagram matters for interviews:**  
+If the idempotency INSERT were in a separate prior transaction:
+
+```
+Separate tx: INSERT processing → COMMIT ← (this key is now "owned")
+Main tx: BEGIN → crash → ROLLBACK
+```
+
+The 'processing' row survived the crash. Every retry sees `status='processing'` and gets 409. The settlement is permanently blocked — a ghost key. Putting the idempotency INSERT inside the main transaction makes crash recovery automatic and free.
+
+---
+
+## 9. Files to Create / Modify
+
+### New Files
+
+#### `src/repositories/idempotency.repository.js`
+- `findIdempotencyKey(client, key, userId)` — scoped by `(key, user_id)`, not just key
+- `insertIdempotencyKey(client, { key, userId, requestHash, expiresAt })` — INSERT with status='processing'
+- `completeIdempotencyKey(client, key, responseBody)` — single UPDATE: `SET status='completed', response_body=$2`
+- `deleteIdempotencyKey(client, key)` — for failed key cleanup before retry
+
+#### `src/services/settlement.service.js`
+- `createSettlement({ requesterId, groupId, toUserId, amountPaise, idempotencyKey, requestHash })`
+- `listSettlements({ groupId, limit, offset })`
+
+#### `src/controllers/settlement.controller.js`
+- `createSettlement` — extract `X-Idempotency-Key` header, build request hash, call service
+- `listSettlements` — call service, paginated response
+
+#### `src/validators/settlement.validator.js`
+- `validateIdempotencyKeyHeader` — header present, UUID format (regex)
+- `validateCreateSettlement` — body: `toUserId` positive integer, `amountPaise` positive integer, `toUserId !== fromUserId`
+- Pagination validation — reuse `DEFAULT_PAGE_LIMIT`, `MAX_PAGE_LIMIT` from `constants/pagination.js`
+
+#### `src/routes/settlement.routes.js`
+```
+POST /groups/:groupId/settlements
+  isAuthenticated → validateGroupIdParam → authorize([OWNER,ADMIN,MEMBER])
+  → validateIdempotencyKeyHeader → validateCreateSettlement → settlement.controller.createSettlement
+
+GET /groups/:groupId/settlements
+  isAuthenticated → validateGroupIdParam → authorize([OWNER,ADMIN,MEMBER])
+  → validatePagination → settlement.controller.listSettlements
+```
+
+### Modified Files
+
+#### `src/services/balance.service.js`
+- `computeBalances(groupId, { client } = {})` — optional client
+- When `client` provided: sequential `await` calls to all three repositories
+- When `client` absent: `Promise.all` on pool (current behavior, unchanged)
+
+#### `src/repositories/membership.repository.js`
+- `findMembersByGroup({ groupId, client? })` — object destructuring, optional client
+- Add `lockMembershipRows({ client, groupId, userIds })` — `SELECT FOR UPDATE ORDER BY user_id ASC`
+
+#### `src/repositories/expense.repository.js`
+- `findExpenseAggregates({ groupId, client? })` — object destructuring, optional client
+
+#### `src/repositories/settlement.repository.js`
+- `findSettlementAggregates({ groupId, client? })` — object destructuring, optional client
+- Add `insertSettlement(client, { groupId, fromUser, toUser, amountPaise, createdBy })`
+- Add `findSettlementsByGroup({ groupId, limit, offset })` — paginated, newest first
+- Add `countSettlementsByGroup(groupId)` — for pagination metadata
+
+#### `src/app.js`
+- Mount settlement routes at `/groups/:groupId/settlements`
+
+---
+
+## 10. Performance Analysis
+
+### Query Count Per `createSettlement`
+
+| Step | Queries | Notes |
+|---|---|---|
+| `authorize` middleware | 1 | Membership check |
+| BEGIN | 0 | |
+| SELECT idempotency (check) | 1 | |
+| INSERT idempotency | 1 | |
+| SELECT FOR UPDATE (lock) | 1 | |
+| `findMembersByGroup` | 1 | Sequential, inside tx |
+| `findExpenseAggregates` | 1 | Sequential, inside tx |
+| `findSettlementAggregates` | 1 | Sequential, inside tx |
+| INSERT settlement | 1 | |
+| UPDATE idempotency (complete) | 1 | |
+| COMMIT | 0 | |
+| **Total** | **9** | **8 without authorize** |
+
+On duplicate request (cache replay): **3 queries** — authorize + BEGIN + SELECT idempotency + ROLLBACK.
+
+---
+
+## 11. Testing Design
+
+### Unit Tests
+
+| Test | Expected |
+|---|---|
+| `simplifyDebts` — all zero balances | Returns `[]` |
+| `simplifyDebts` — no input mutation | Input array unchanged after call |
+| `computeBalances` — `Σ = 0` assertion | Does not throw for valid ledger |
+| `computeBalances` — `Σ ≠ 0` | Throws internal error |
+
+### Integration Tests
+
+| Test | Expected |
+|---|---|
+| Normal settlement | 201, settlement row exists, idempotency status='completed' |
+| Replay (same key, same hash) | 200, identical response body, no new settlement row |
+| Same key, different hash | 409 |
+| Key in 'processing' | 409 |
+| Key in 'failed' | Delete + retry → 201 |
+| `from_user.netBalance >= 0` | 422 |
+| `amountPaise > |netBalance|` | 422 |
+| `to_user.netBalance <= 0` | 422 |
+| `to_user` not in group | 403 |
+| Missing idempotency header | 400 |
+| Malformed UUID header | 400 |
+
+### Concurrency Tests
+
+| Test | Expected |
+|---|---|
+| Same idempotency key, concurrent POST | One 201, one 409 |
+| Same from_user, different keys | Serialized by lock; second validates updated balance |
+| Non-overlapping user pairs | Parallel execution; no blocking |
+| A→B and B→A concurrent | Lock order prevents deadlock; both complete or one 422 |
+| Server crash after idempotency INSERT | On retry: no key found, proceeds fresh |
+
+---
+
+## 12. Interview Topics
+
+### Architecture
+
+**Q: Why reuse `computeBalances()` instead of a targeted `findBalancesForUsers()` query?**  
+A: Groups have 3–20 members. The marginal cost of loading 18 extra balance rows inside a transaction is measured in microseconds. Reuse provides the invariant assertion automatically, eliminates a new code surface, and keeps the balance pipeline as a single, tested implementation. Micro-optimization here would trade correctness clarity for negligible performance gain.
+
+**Q: Why is settlement validation a business rule in the service, not a database constraint?**  
+A: A database `CHECK` constraint cannot reference the dynamic computed balance — it would need to query expenses, splits, and settlements. That logic belongs to the service layer, under a lock, after computing the current state.
+
+### Database
+
+**Q: What does your lock acquire and why?**  
+A: We lock the membership rows of `from_user` and `to_user` within the group using `SELECT FOR UPDATE ORDER BY user_id ASC`. This prevents concurrent settlements on overlapping user pairs from producing inconsistent balance reads.
+
+**Q: How do you prevent deadlocks?**  
+A: By always acquiring locks in `user_id ASC` order. Deadlocks require a circular wait — transaction A holds lock X and waits for Y, while B holds Y and waits for X. If both A and B acquire locks in the same order, one will always proceed first and the other will wait linearly. No circular wait → no deadlock. This is the elimination of the Coffman circular-wait condition.
+
+**Q: Why is the idempotency INSERT inside the transaction?**  
+A: Crash safety. If idempotency were committed in a separate prior transaction, a server crash before the settlement COMMIT would leave a 'processing' ghost row. Every retry sees 'processing' and returns 409. The settlement is permanently blocked. Inside the main transaction, a crash auto-rolls back both — the retry finds no row and proceeds fresh.
+
+### Concurrency
+
+**Q: What is a TOCTOU race and where does it appear here?**  
+A: Time-Of-Check, Time-Of-Use. We check Alice's balance, validate it, then use the result for a write decision. If another transaction commits between the check and the use, our check is stale. Prevention: acquire `FOR UPDATE` locks before `computeBalances`. The balance snapshot is locked — it cannot change until we COMMIT.
+
+**Q: What happens if lock acquisition times out?**  
+A: PostgreSQL `lock_timeout` aborts the `SELECT FOR UPDATE` with error `55P03`. The service catches this, rolls back, and returns 503 Service Unavailable with a `Retry-After` header. The client retries.
+
+### Tradeoffs
+
+**Membership-row locks vs advisory locks:**  
+Membership rows are scoped to `(group_id, user_id)` naturally. Advisory locks are global integers — they require careful namespacing (e.g., `hash(groupId, userId)`) to avoid false conflicts between groups. Membership locks release automatically on transaction end. Advisory locks add application logic. Membership locks are the superior choice here.
+
+**Client-supplied idempotency keys vs server-generated:**  
+Client-supplied keys allow pre-generation before the network request. If the response is never received (network failure), the client retries with the same key. Server-generated keys require a round trip before the idempotency guarantee begins — no retry safety on network failure. Client-supplied is the Stripe pattern and the correct choice for financial operations.
+
+---
+
+## 13. Self Review: v2 Corrections
+
+All five v1 flaws from the previous plan are carried forward. Additional corrections in v2:
+
+**Correction 1: Repository signatures updated to object destructuring.**  
+All client-passthrough methods now use `{ groupId, client }` instead of `(groupId, client)`. Future-proof for `tenantId`, `traceId`, or other options.
+
+**Correction 2: `Promise.all` must be disabled when `client` is provided.**  
+A pg client is sequential. `Promise.all` on the same client interleaves queries. `computeBalances` must detect the client parameter and switch to sequential `await` calls. This is a correctness constraint, not a style preference.
+
+**Correction 3: Second `Σ = 0` assertion added inside the transaction, immediately before the settlement INSERT.**  
+The first assertion fires when `computeBalances` runs. The second fires after validation, just before the write. Two checkpoints: one proving the balance data is correct, one proving validation hasn't corrupted it.
+
+**Correction 4: Idempotency lookup scoped to `(key, user_id)`.**  
+Prevents a user from intercepting another user's cached response via key guessing or collision.
+
+**Correction 5: `failed` keys are retryable.**  
+DELETE + re-INSERT on encountering a `failed` row. The balance may have changed since the failure — the retry should execute fresh.
+
+---
+
+> [!IMPORTANT]
+> **Awaiting final approval before implementation begins.**
+>
+> All decisions from v1 retained. New decisions in v2:
+> 1. **Object destructuring for all client-passthrough signatures** — `{ groupId, client? }`.
+> 2. **`Promise.all` disabled inside transactions** — sequential awaits when `client` is provided.
+> 3. **Two `Σ = 0` assertions** — one in `computeBalances`, one immediately before INSERT.
+> 4. **Single atomic `UPDATE idempotency SET status='completed', response_body=$1`** — never two statements.
+> 5. **`computeBalances()` reused directly** — no `findBalancesForUsers()` — reuse beats micro-optimization.
+> 6. **`lock_timeout` for V1** — leave unconfigured or set to 5000ms → 503? Confirmation needed.
