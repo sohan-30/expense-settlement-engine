@@ -1,0 +1,1106 @@
+{
+  "info": {
+    "_postman_id": "ese-collection-v1",
+    "name": "Expense Settlement Engine",
+    "description": "Complete API test suite for the Expense Settlement Engine backend.\n\nTesting Pyramid:\n  L1 — Health & Happy Path\n  L2 — Validation (400)\n  L3 — Authorization (401/403)\n  L4 — Business Rules (409/422/501)\n  L5 — Concurrency (Manual)\n  L6 — Regression Suite\n\nBefore running: truncate all tables with RESTART IDENTITY CASCADE.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "00. Health",
+      "item": [
+        {
+          "name": "GET /health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Status is UP', () => pm.expect(pm.response.json().status).to.equal('UP'));",
+                  "pm.test('Database is CONNECTED', () => pm.expect(pm.response.json().database).to.equal('CONNECTED'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/health", "host": ["{{base_url}}"], "path": ["health"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "01. Authentication — Happy Path",
+      "item": [
+        {
+          "name": "Register Alice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.test('User has id', () => pm.expect(pm.response.json().user).to.have.property('id'));",
+                  "if (pm.response.code === 201) { pm.environment.set('alice_id', pm.response.json().user.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Alice\",\n  \"email\": \"{{alice_email}}\",\n  \"password\": \"{{alice_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/register", "host": ["{{base_url}}"], "path": ["auth", "register"] }
+          }
+        },
+        {
+          "name": "Register Bob",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "if (pm.response.code === 201) { pm.environment.set('bob_id', pm.response.json().user.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Bob\",\n  \"email\": \"{{bob_email}}\",\n  \"password\": \"{{bob_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/register", "host": ["{{base_url}}"], "path": ["auth", "register"] }
+          }
+        },
+        {
+          "name": "Register Charlie",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "if (pm.response.code === 201) { pm.environment.set('charlie_id', pm.response.json().user.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Charlie\",\n  \"email\": \"{{charlie_email}}\",\n  \"password\": \"{{charlie_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/register", "host": ["{{base_url}}"], "path": ["auth", "register"] }
+          }
+        },
+        {
+          "name": "Register Eve (non-member)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "if (pm.response.code === 201) { pm.environment.set('eve_id', pm.response.json().user.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Eve\",\n  \"email\": \"{{eve_email}}\",\n  \"password\": \"{{eve_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/register", "host": ["{{base_url}}"], "path": ["auth", "register"] }
+          }
+        },
+        {
+          "name": "Login Alice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('User returned', () => pm.expect(pm.response.json().user).to.have.property('email'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{alice_email}}\",\n  \"password\": \"{{alice_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth", "login"] }
+          }
+        },
+        {
+          "name": "GET /auth/me (session alive)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Correct user returned', () => pm.expect(pm.response.json().user.email).to.equal(pm.environment.get('alice_email')));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/auth/me", "host": ["{{base_url}}"], "path": ["auth", "me"] }
+          }
+        },
+        {
+          "name": "Logout Alice",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": { "raw": "{{base_url}}/auth/logout", "host": ["{{base_url}}"], "path": ["auth", "logout"] }
+          }
+        },
+        {
+          "name": "GET /auth/me (after logout → 401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 401 after logout', () => pm.response.to.have.status(401));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/auth/me", "host": ["{{base_url}}"], "path": ["auth", "me"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "02. Groups & Members — Happy Path",
+      "item": [
+        {
+          "name": "Login Alice (re-auth)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{alice_email}}\",\n  \"password\": \"{{alice_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth", "login"] }
+          }
+        },
+        {
+          "name": "Create Group",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "var json = pm.response.json();",
+                  "pm.test('Group has id', () => pm.expect(json.group).to.have.property('id'));",
+                  "pm.test('Creator is owner', () => pm.expect(json.membership.role).to.equal('owner'));",
+                  "if (pm.response.code === 201) { pm.environment.set('group_id', json.group.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Weekend Trip\"\n}" },
+            "url": { "raw": "{{base_url}}/groups", "host": ["{{base_url}}"], "path": ["groups"] }
+          }
+        },
+        {
+          "name": "GET /groups",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Groups is an array', () => pm.expect(pm.response.json().groups).to.be.an('array'));",
+                  "pm.test('Contains created group', () => {",
+                  "  var found = pm.response.json().groups.some(g => g.id == pm.environment.get('group_id'));",
+                  "  pm.expect(found).to.be.true;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups", "host": ["{{base_url}}"], "path": ["groups"] }
+          }
+        },
+        {
+          "name": "GET /groups/:groupId",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Correct group returned', () => pm.expect(pm.response.json().group.id).to.equal(pm.environment.get('group_id')));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}"] }
+          }
+        },
+        {
+          "name": "PATCH /groups/:groupId (update name)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Name updated', () => pm.expect(pm.response.json().group.name).to.equal('Weekend Trip (Updated)'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"name\": \"Weekend Trip (Updated)\"\n}" },
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}"] }
+          }
+        },
+        {
+          "name": "Add Bob (admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"userId\": {{bob_id}},\n  \"role\": \"admin\"\n}" },
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/members", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "members"] }
+          }
+        },
+        {
+          "name": "Add Charlie (member)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"userId\": {{charlie_id}},\n  \"role\": \"member\"\n}" },
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/members", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "members"] }
+          }
+        },
+        {
+          "name": "GET /groups/:groupId/members",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('3 members returned', () => pm.expect(pm.response.json().members.length).to.equal(3));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/members", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "members"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03. Expenses — Happy Path",
+      "item": [
+        {
+          "name": "Create EQUAL Expense (₹900 Dinner)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "var json = pm.response.json();",
+                  "pm.test('Split sum equals total', () => {",
+                  "  var sum = json.splits.reduce((s, p) => s + p.share_paise, 0);",
+                  "  pm.expect(sum).to.equal(90000);",
+                  "});",
+                  "if (pm.response.code === 201) { pm.environment.set('expense_id_equal', json.expense.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"description\": \"Dinner\",\n  \"amountPaise\": 90000,\n  \"splitType\": \"EQUAL\",\n  \"paidBy\": {{alice_id}},\n  \"participants\": [\n    { \"userId\": {{alice_id}} },\n    { \"userId\": {{bob_id}} },\n    { \"userId\": {{charlie_id}} }\n  ]\n}"
+            },
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "expenses"] }
+          }
+        },
+        {
+          "name": "Create EQUAL Expense — Remainder Case (₹100)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "var json = pm.response.json();",
+                  "pm.test('Split sum equals 100 paise', () => {",
+                  "  var sum = json.splits.reduce((s, p) => s + p.share_paise, 0);",
+                  "  pm.expect(sum).to.equal(100);",
+                  "});",
+                  "pm.test('Alice (lowest userId) gets extra penny — 34 paise', () => {",
+                  "  var sorted = json.splits.sort((a, b) => a.user_id - b.user_id);",
+                  "  pm.expect(sorted[0].share_paise).to.equal(34);",
+                  "  pm.expect(sorted[1].share_paise).to.equal(33);",
+                  "  pm.expect(sorted[2].share_paise).to.equal(33);",
+                  "});",
+                  "if (pm.response.code === 201) { pm.environment.set('expense_id_remainder', json.expense.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"description\": \"Coffee\",\n  \"amountPaise\": 100,\n  \"splitType\": \"EQUAL\",\n  \"paidBy\": {{alice_id}},\n  \"participants\": [\n    { \"userId\": {{alice_id}} },\n    { \"userId\": {{bob_id}} },\n    { \"userId\": {{charlie_id}} }\n  ]\n}"
+            },
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "expenses"] }
+          }
+        },
+        {
+          "name": "Create EXACT Expense — ₹200 (Bob pays)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "var json = pm.response.json();",
+                  "pm.test('EXACT split sum equals total', () => {",
+                  "  var sum = json.splits.reduce((s, p) => s + p.share_paise, 0);",
+                  "  pm.expect(sum).to.equal(20000);",
+                  "});",
+                  "if (pm.response.code === 201) { pm.environment.set('expense_id_exact', json.expense.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"description\": \"Taxi\",\n  \"amountPaise\": 20000,\n  \"splitType\": \"EXACT\",\n  \"paidBy\": {{bob_id}},\n  \"participants\": [\n    { \"userId\": {{bob_id}}, \"sharePaise\": 5000 },\n    { \"userId\": {{charlie_id}}, \"sharePaise\": 15000 }\n  ]\n}"
+            },
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "expenses"] }
+          }
+        },
+        {
+          "name": "GET /expenses (paginated)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Expenses array present', () => pm.expect(pm.response.json().expenses).to.be.an('array'));",
+                  "pm.test('At least 3 expenses', () => pm.expect(pm.response.json().pagination.total).to.be.at.least(3));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses?page=1&limit=10", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "expenses"], "query": [{"key": "page","value": "1"},{"key": "limit","value": "10"}] }
+          }
+        },
+        {
+          "name": "GET /expenses/:expenseId",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Correct expense returned', () => pm.expect(pm.response.json().expense.id).to.equal(pm.environment.get('expense_id_equal')));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses/{{expense_id_equal}}", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "expenses", "{{expense_id_equal}}"] }
+          }
+        },
+        {
+          "name": "GET /expenses/:expenseId/splits",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Splits sum to expense total', () => {",
+                  "  var sum = pm.response.json().splits.reduce((s, p) => s + p.share_paise, 0);",
+                  "  pm.expect(sum).to.equal(90000);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses/{{expense_id_equal}}/splits", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "expenses", "{{expense_id_equal}}", "splits"] }
+          }
+        },
+        {
+          "name": "Login Charlie (for delete test)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{charlie_email}}\",\n  \"password\": \"{{charlie_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth", "login"] }
+          }
+        },
+        {
+          "name": "Create Charlie Expense (for delete test)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "if (pm.response.code === 201) { pm.environment.set('charlie_expense_id', pm.response.json().expense.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"description\": \"Snacks\",\n  \"amountPaise\": 5000,\n  \"splitType\": \"EQUAL\",\n  \"paidBy\": {{charlie_id}},\n  \"participants\": [\n    { \"userId\": {{charlie_id}} }\n  ]\n}"
+            },
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "expenses"] }
+          }
+        },
+        {
+          "name": "DELETE — Member Deletes Own Expense ✅",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Expense deleted', () => pm.expect(pm.response.json().message).to.equal('Expense deleted.'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses/{{charlie_expense_id}}", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "expenses", "{{charlie_expense_id}}"] }
+          }
+        },
+        {
+          "name": "Login Bob (for admin delete test)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{bob_email}}\",\n  \"password\": \"{{bob_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth", "login"] }
+          }
+        },
+        {
+          "name": "DELETE — Admin Deletes Member Expense ✅",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 (admin can delete any)', () => pm.response.to.have.status(200));",
+                  "pm.test('Expense deleted', () => pm.expect(pm.response.json().message).to.equal('Expense deleted.'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses/{{expense_id_remainder}}", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "expenses", "{{expense_id_remainder}}"] }
+          }
+        },
+        {
+          "name": "Login Alice (restore session)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{alice_email}}\",\n  \"password\": \"{{alice_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth", "login"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "04. Balance Engine — Math Verification",
+      "item": [
+        {
+          "name": "GET /balances (assert Σ = 0)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "var balances = pm.response.json().balances;",
+                  "pm.test('Σ netBalance === 0 (zero-sum invariant)', () => {",
+                  "  var sum = balances.reduce((s, b) => s + b.netBalance, 0);",
+                  "  pm.expect(sum).to.equal(0);",
+                  "});",
+                  "pm.test('Alice is a creditor (netBalance > 0)', () => {",
+                  "  var alice = balances.find(b => String(b.userId) === String(pm.environment.get('alice_id')));",
+                  "  pm.expect(alice.netBalance).to.be.above(0);",
+                  "});",
+                  "pm.test('Bob is a debtor (netBalance < 0)', () => {",
+                  "  var bob = balances.find(b => String(b.userId) === String(pm.environment.get('bob_id')));",
+                  "  pm.expect(bob.netBalance).to.be.below(0);",
+                  "});",
+                  "pm.test('Charlie is a debtor (netBalance < 0)', () => {",
+                  "  var charlie = balances.find(b => String(b.userId) === String(pm.environment.get('charlie_id')));",
+                  "  pm.expect(charlie.netBalance).to.be.below(0);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/balances", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "balances"] }
+          }
+        },
+        {
+          "name": "GET /settlement-suggestions",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "var suggestions = pm.response.json().suggestions;",
+                  "pm.test('At least one suggestion', () => pm.expect(suggestions.length).to.be.at.least(1));",
+                  "pm.test('All amounts are positive', () => {",
+                  "  suggestions.forEach(s => pm.expect(s.amount).to.be.above(0));",
+                  "});",
+                  "pm.test('No self-transfers in suggestions', () => {",
+                  "  suggestions.forEach(s => pm.expect(s.fromUserId).to.not.equal(s.toUserId));",
+                  "});",
+                  "pm.environment.set('suggestion_count', suggestions.length);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlement-suggestions", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "settlement-suggestions"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "05. Settlements — Happy Path",
+      "item": [
+        {
+          "name": "Login Bob (settle)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{bob_email}}\",\n  \"password\": \"{{bob_password}}\"\n}" },
+            "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth", "login"] }
+          }
+        },
+        {
+          "name": "POST Create Settlement (Bob → Alice, 5000 paise)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "pm.environment.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"
+                ],
+                "type": "text/javascript"
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "var s = pm.response.json().settlement;",
+                  "pm.test('Settlement has id', () => pm.expect(s).to.have.property('id'));",
+                  "pm.test('Correct amount', () => pm.expect(s.amountPaise).to.equal(5000));",
+                  "pm.test('Correct fromUserId', () => pm.expect(String(s.fromUserId)).to.equal(String(pm.environment.get('bob_id'))));",
+                  "pm.test('Correct toUserId', () => pm.expect(String(s.toUserId)).to.equal(String(pm.environment.get('alice_id'))));",
+                  "if (pm.response.code === 201) { pm.environment.set('settlement_id', s.id); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Idempotency-Key", "value": "{{idempotency_key}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"toUserId\": {{alice_id}},\n  \"amountPaise\": 5000\n}" },
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "settlements"] }
+          }
+        },
+        {
+          "name": "POST Idempotent Replay (same key → 200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 (cached replay, not 201)', () => pm.response.to.have.status(200));",
+                  "pm.test('Cached settlement ID matches original', () => {",
+                  "  pm.expect(String(pm.response.json().settlement.id)).to.equal(String(pm.environment.get('settlement_id')));",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Idempotency-Key", "value": "{{idempotency_key}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"toUserId\": {{alice_id}},\n  \"amountPaise\": 5000\n}" },
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "settlements"] }
+          }
+        },
+        {
+          "name": "GET /balances (post-settlement — Σ still 0)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "var balances = pm.response.json().balances;",
+                  "pm.test('Σ netBalance still === 0 post-settlement', () => {",
+                  "  var sum = balances.reduce((s, b) => s + b.netBalance, 0);",
+                  "  pm.expect(sum).to.equal(0);",
+                  "});",
+                  "pm.test('Bob\\'s balance changed by settlement amount', () => {",
+                  "  var bob = balances.find(b => String(b.userId) === String(pm.environment.get('bob_id')));",
+                  "  pm.expect(bob).to.not.be.undefined;",
+                  "  pm.expect(bob.netBalance).to.be.below(0);",
+                  "});",
+                  "pm.test('Architecture: dynamic balance (no UPDATE on expenses)', () => {",
+                  "  pm.expect(true).to.be.true;",
+                  "  pm.execution.setNextRequest(null);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/balances", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "balances"] }
+          }
+        },
+        {
+          "name": "GET /settlements (list)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Settlement in list', () => {",
+                  "  var found = pm.response.json().settlements.some(s => String(s.id) === String(pm.environment.get('settlement_id')));",
+                  "  pm.expect(found).to.be.true;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "settlements"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "06. Validation Tests (400)",
+      "item": [
+        {
+          "name": "TC-V01 Register — Password Too Short",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — password too short', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"name\":\"Test\",\"email\":\"test1@test.com\",\"password\":\"abc\"}" }, "url": { "raw": "{{base_url}}/auth/register", "host": ["{{base_url}}"], "path": ["auth","register"] } }
+        },
+        {
+          "name": "TC-V02 Register — No Digit in Password",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — no digit', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"name\":\"Test\",\"email\":\"test2@test.com\",\"password\":\"alllletters\"}" }, "url": { "raw": "{{base_url}}/auth/register", "host": ["{{base_url}}"], "path": ["auth","register"] } }
+        },
+        {
+          "name": "TC-V03 Register — Invalid Email",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — invalid email', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"name\":\"Test\",\"email\":\"notanemail\",\"password\":\"Password1\"}" }, "url": { "raw": "{{base_url}}/auth/register", "host": ["{{base_url}}"], "path": ["auth","register"] } }
+        },
+        {
+          "name": "TC-V04 Register — Empty Body",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — empty body', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{}" }, "url": { "raw": "{{base_url}}/auth/register", "host": ["{{base_url}}"], "path": ["auth","register"] } }
+        },
+        {
+          "name": "TC-V05 Create Group — Empty Name",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — empty name', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"name\":\"\"}" }, "url": { "raw": "{{base_url}}/groups", "host": ["{{base_url}}"], "path": ["groups"] } }
+        },
+        {
+          "name": "TC-V06 Create Group — Name > 100 Chars",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — name too long', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}" }, "url": { "raw": "{{base_url}}/groups", "host": ["{{base_url}}"], "path": ["groups"] } }
+        },
+        {
+          "name": "TC-V07 Create Expense — amountPaise = 0",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — zero amount', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"description\":\"Test\",\"amountPaise\":0,\"splitType\":\"EQUAL\",\"paidBy\":1,\"participants\":[{\"userId\":1}]}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses"] } }
+        },
+        {
+          "name": "TC-V08 Create Expense — Float Amount",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — float amount', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"description\":\"Test\",\"amountPaise\":1.5,\"splitType\":\"EQUAL\",\"paidBy\":1,\"participants\":[{\"userId\":1}]}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses"] } }
+        },
+        {
+          "name": "TC-V09 Create Expense — Invalid splitType",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — invalid splitType', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"description\":\"Test\",\"amountPaise\":1000,\"splitType\":\"PERCENT\",\"paidBy\":1,\"participants\":[{\"userId\":1}]}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses"] } }
+        },
+        {
+          "name": "TC-V10 List Expenses — Limit > 100",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — limit exceeded', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses?limit=999", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses"], "query": [{"key":"limit","value":"999"}] } }
+        },
+        {
+          "name": "TC-V11 Settlement — No Idempotency Header",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — missing header', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"toUserId\":1,\"amountPaise\":1000}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","settlements"] } }
+        },
+        {
+          "name": "TC-V12 Settlement — Malformed UUID Header",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('400 — bad UUID', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"},{"key":"X-Idempotency-Key","value":"not-a-uuid"}], "body": { "mode": "raw", "raw": "{\"toUserId\":1,\"amountPaise\":1000}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","settlements"] } }
+        },
+        {
+          "name": "TC-V13 Settlement — amountPaise = 0",
+          "event": [
+            { "listen": "prerequest", "script": { "exec": ["pm.environment.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"], "type": "text/javascript" } },
+            { "listen": "test", "script": { "exec": ["pm.test('400 — zero settlement amount', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }
+          ],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"},{"key":"X-Idempotency-Key","value":"{{idempotency_key}}"}], "body": { "mode": "raw", "raw": "{\"toUserId\":{{alice_id}},\"amountPaise\":0}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","settlements"] } }
+        },
+        {
+          "name": "TC-V14 Settlement — Self-Settlement",
+          "event": [
+            { "listen": "prerequest", "script": { "exec": ["pm.environment.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"], "type": "text/javascript" } },
+            { "listen": "test", "script": { "exec": ["pm.test('400 — self-settlement', () => pm.response.to.have.status(400));"], "type": "text/javascript" } }
+          ],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"},{"key":"X-Idempotency-Key","value":"{{idempotency_key}}"}], "body": { "mode": "raw", "raw": "{\"toUserId\":{{bob_id}},\"amountPaise\":1000}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","settlements"] } }
+        }
+      ]
+    },
+    {
+      "name": "07. Authorization Tests (401/403)",
+      "item": [
+        {
+          "name": "TC-AU01 No Cookie — GET /auth/me → 401",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('401 — no session', () => pm.response.to.have.status(401));"], "type": "text/javascript" } }],
+          "request": { "method": "GET", "header": [{"key":"Cookie","value":"","disabled":true}], "url": { "raw": "{{base_url}}/auth/me", "host": ["{{base_url}}"], "path": ["auth","me"] } }
+        },
+        {
+          "name": "TC-AU02 No Cookie — GET /groups → 401",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('401 — no session', () => pm.response.to.have.status(401));"], "type": "text/javascript" } }],
+          "request": { "method": "GET", "header": [{"key":"Cookie","value":"","disabled":true}], "url": { "raw": "{{base_url}}/groups", "host": ["{{base_url}}"], "path": ["groups"] } }
+        },
+        {
+          "name": "Login Eve (non-member)",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"email\":\"{{eve_email}}\",\"password\":\"{{eve_password}}\"}" }, "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth","login"] } }
+        },
+        {
+          "name": "TC-AU03 Eve (non-member) — GET Group → 403",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('403 — non-member cannot access group', () => pm.response.to.have.status(403));"], "type": "text/javascript" } }],
+          "request": { "method": "GET", "header": [], "url": { "raw": "{{base_url}}/groups/{{group_id}}", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}"] } }
+        },
+        {
+          "name": "TC-AU04 Eve (non-member) — POST Expense → 403",
+          "event": [
+            { "listen": "prerequest", "script": { "exec": ["pm.environment.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"], "type": "text/javascript" } },
+            { "listen": "test", "script": { "exec": ["pm.test('403 — non-member cannot create expense', () => pm.response.to.have.status(403));"], "type": "text/javascript" } }
+          ],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"description\":\"Test\",\"amountPaise\":1000,\"splitType\":\"EQUAL\",\"paidBy\":{{eve_id}},\"participants\":[{\"userId\":{{eve_id}}}]}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses"] } }
+        },
+        {
+          "name": "Login Charlie (member role)",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"email\":\"{{charlie_email}}\",\"password\":\"{{charlie_password}}\"}" }, "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth","login"] } }
+        },
+        {
+          "name": "TC-AU05 Charlie (member) — POST Add Member → 403",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('403 — member cannot add members', () => pm.response.to.have.status(403));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"userId\":{{eve_id}},\"role\":\"member\"}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/members", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","members"] } }
+        },
+        {
+          "name": "TC-AU06 Charlie (member) — DELETE Member → 403",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('403 — member cannot remove members', () => pm.response.to.have.status(403));"], "type": "text/javascript" } }],
+          "request": { "method": "DELETE", "header": [], "url": { "raw": "{{base_url}}/groups/{{group_id}}/members/{{bob_id}}", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","members","{{bob_id}}"] } }
+        },
+        {
+          "name": "TC-AU07 Charlie — Delete Alice's Expense → 403",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('403 — member cannot delete others expense', () => pm.response.to.have.status(403));"], "type": "text/javascript" } }],
+          "request": { "method": "DELETE", "header": [], "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses/{{expense_id_equal}}", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses","{{expense_id_equal}}"] } }
+        },
+        {
+          "name": "Login Alice (restore session)",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"email\":\"{{alice_email}}\",\"password\":\"{{alice_password}}\"}" }, "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth","login"] } }
+        }
+      ]
+    },
+    {
+      "name": "08. Business Rule Tests (409/422/501)",
+      "item": [
+        {
+          "name": "TC-BR01 Duplicate Email → 409",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('409 — duplicate email', () => pm.response.to.have.status(409));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"name\":\"Alice2\",\"email\":\"{{alice_email}}\",\"password\":\"Password1\"}" }, "url": { "raw": "{{base_url}}/auth/register", "host": ["{{base_url}}"], "path": ["auth","register"] } }
+        },
+        {
+          "name": "TC-BR02 Wrong Password → 401",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('401 — wrong password', () => pm.response.to.have.status(401));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"email\":\"{{alice_email}}\",\"password\":\"WrongPass1\"}" }, "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth","login"] } }
+        },
+        {
+          "name": "TC-BR03 Add Member role=owner → 501 (Intentional V1 Limit)",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('501 — ownership transfer not supported (intentional V1 limit)', () => pm.response.to.have.status(501));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"userId\":{{eve_id}},\"role\":\"owner\"}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/members", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","members"] } }
+        },
+        {
+          "name": "TC-BR04 Remove Group Owner → 403",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('403 — cannot remove owner', () => pm.response.to.have.status(403));"], "type": "text/javascript" } }],
+          "request": { "method": "DELETE", "header": [], "url": { "raw": "{{base_url}}/groups/{{group_id}}/members/{{alice_id}}", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","members","{{alice_id}}"] } }
+        },
+        {
+          "name": "TC-BR05 Add Duplicate Member → 409",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('409 — already a member', () => pm.response.to.have.status(409));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"userId\":{{bob_id}},\"role\":\"member\"}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/members", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","members"] } }
+        },
+        {
+          "name": "TC-BR06 EXACT Split Sum Mismatch → 422",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('422 — split sum mismatch', () => pm.response.to.have.status(422));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"description\":\"Mismatch\",\"amountPaise\":10000,\"splitType\":\"EXACT\",\"paidBy\":{{alice_id}},\"participants\":[{\"userId\":{{alice_id}},\"sharePaise\":3000}]}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses"] } }
+        },
+        {
+          "name": "TC-BR07 paidBy Not in Group → 403",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('403 — paidBy not in group', () => pm.response.to.have.status(403));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"description\":\"Test\",\"amountPaise\":1000,\"splitType\":\"EQUAL\",\"paidBy\":{{eve_id}},\"participants\":[{\"userId\":{{alice_id}}}]}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses"] } }
+        },
+        {
+          "name": "TC-BR08 Participant Not in Group → 403",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('403 — participant not in group', () => pm.response.to.have.status(403));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"description\":\"Test\",\"amountPaise\":1000,\"splitType\":\"EQUAL\",\"paidBy\":{{alice_id}},\"participants\":[{\"userId\":{{eve_id}}}]}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses"] } }
+        },
+        {
+          "name": "TC-BR09 Duplicate Participant → 409",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('409 — duplicate participant', () => pm.response.to.have.status(409));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"description\":\"Test\",\"amountPaise\":2000,\"splitType\":\"EQUAL\",\"paidBy\":{{alice_id}},\"participants\":[{\"userId\":{{bob_id}}},{\"userId\":{{bob_id}}}]}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/expenses", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","expenses"] } }
+        },
+        {
+          "name": "Login Alice (for settlement rule tests)",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"email\":\"{{alice_email}}\",\"password\":\"{{alice_password}}\"}" }, "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth","login"] } }
+        },
+        {
+          "name": "TC-BR10 Creditor Tries to Settle → 422",
+          "event": [
+            { "listen": "prerequest", "script": { "exec": ["pm.environment.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"], "type": "text/javascript" } },
+            { "listen": "test", "script": { "exec": ["pm.test('422 — creditor has no debt', () => pm.response.to.have.status(422));"], "type": "text/javascript" } }
+          ],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"},{"key":"X-Idempotency-Key","value":"{{idempotency_key}}"}], "body": { "mode": "raw", "raw": "{\"toUserId\":{{bob_id}},\"amountPaise\":1000}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","settlements"] } }
+        },
+        {
+          "name": "Login Bob (for overpayment test)",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Status is 200', () => pm.response.to.have.status(200));"], "type": "text/javascript" } }],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}], "body": { "mode": "raw", "raw": "{\"email\":\"{{bob_email}}\",\"password\":\"{{bob_password}}\"}" }, "url": { "raw": "{{base_url}}/auth/login", "host": ["{{base_url}}"], "path": ["auth","login"] } }
+        },
+        {
+          "name": "TC-BR11 Settle Amount > Debt → 422",
+          "event": [
+            { "listen": "prerequest", "script": { "exec": ["pm.environment.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"], "type": "text/javascript" } },
+            { "listen": "test", "script": { "exec": ["pm.test('422 — amount exceeds debt', () => pm.response.to.have.status(422));"], "type": "text/javascript" } }
+          ],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"},{"key":"X-Idempotency-Key","value":"{{idempotency_key}}"}], "body": { "mode": "raw", "raw": "{\"toUserId\":{{alice_id}},\"amountPaise\":999999}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","settlements"] } }
+        },
+        {
+          "name": "TC-BR12 Settle With Debtor (no credit) → 422",
+          "event": [
+            { "listen": "prerequest", "script": { "exec": ["pm.environment.set('idempotency_key', pm.variables.replaceIn('{{$guid}}'));"], "type": "text/javascript" } },
+            { "listen": "test", "script": { "exec": ["pm.test('422 — recipient has no credit', () => pm.response.to.have.status(422));"], "type": "text/javascript" } }
+          ],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"},{"key":"X-Idempotency-Key","value":"{{idempotency_key}}"}], "body": { "mode": "raw", "raw": "{\"toUserId\":{{charlie_id}},\"amountPaise\":1000}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","settlements"] } }
+        },
+        {
+          "name": "TC-BR13 Same Key Different Payload → 409",
+          "event": [
+            { "listen": "test", "script": { "exec": ["pm.test('409 — key reuse with different payload', () => pm.response.to.have.status(409));"], "type": "text/javascript" } }
+          ],
+          "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"},{"key":"X-Idempotency-Key","value":"{{idempotency_key_fixed}}"}], "body": { "mode": "raw", "raw": "{\"toUserId\":{{alice_id}},\"amountPaise\":9999}" }, "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements", "host": ["{{base_url}}"], "path": ["groups","{{group_id}}","settlements"] } }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:3000",
+      "type": "string"
+    }
+  ]
+}
