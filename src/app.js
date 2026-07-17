@@ -16,6 +16,10 @@ import groupRoutes from './routes/group.routes.js';
 import expenseRoutes from './routes/expense.routes.js';
 import balanceRoutes from './routes/balance.routes.js';
 import settlementRoutes from './routes/settlement.routes.js';
+import pagesRoutes from './routes/pages.routes.js';
+import flash from 'connect-flash';
+import expressLayouts from 'express-ejs-layouts';
+import { setLocals } from './middleware/setLocals.js';
 import dbPool from './config/database.js'; // imported to check db connection on health endpoint
 
 // Resolve __dirname in ES Modules
@@ -54,9 +58,17 @@ app.use(session({
 app.use(passport.initialize());
 app.use(passport.session());
 
+// Flash messages
+app.use(flash());
+
+// Pass variables to all views
+app.use(setLocals);
+
 // View engine setup (EJS)
+app.use(expressLayouts);
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
+app.set('layout', 'layouts/main');
 
 // Static files
 app.use(express.static(path.join(__dirname, 'public')));
@@ -67,6 +79,7 @@ app.use('/groups', groupRoutes);
 app.use('/groups/:groupId/expenses', expenseRoutes);
 app.use('/groups/:groupId/settlements', settlementRoutes);
 app.use('/groups/:groupId', balanceRoutes);
+app.use('/', pagesRoutes);
 
 app.get('/health', async (req, res) => {
   let dbStatus = 'DISCONNECTED';

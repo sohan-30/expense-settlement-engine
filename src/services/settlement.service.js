@@ -144,7 +144,7 @@ const validateSettlement = (balances, fromUserId, toUserId, amountPaise) => {
  * @returns {{ settlement: object, statusCode: 200|201 }}
  */
 export const createSettlement = async (requesterId, groupId, { toUserId, amountPaise, idempotencyKey }) => {
-  const fromUserId = requesterId;
+  const fromUserId = Number(requesterId);
   const numericGroupId = Number(groupId);
   const numericToUserId = Number(toUserId);
   const numericAmount = Number(amountPaise);

@@ -27,6 +27,13 @@ export const register = async (req, res, next) => {
 
       req.logIn(user, (loginErr) => {
         if (loginErr) return next(loginErr);
+
+        // Content negotiation:
+        // Browser form POST (Accept: text/html) → redirect to dashboard
+        // API client (Accept: application/json)  → JSON 201 (Postman)
+        if (req.accepts('html')) {
+          return res.redirect('/dashboard');
+        }
         return res.status(201).json({ user });
       });
     });
@@ -54,6 +61,13 @@ export const login = (req, res, next) => {
 
     req.logIn(user, (loginErr) => {
       if (loginErr) return next(loginErr);
+
+      // Content negotiation:
+      // Browser form POST (Accept: text/html) → redirect to dashboard
+      // API client (Accept: application/json)  → JSON 200 (Postman)
+      if (req.accepts('html')) {
+        return res.redirect('/dashboard');
+      }
       return res.status(200).json({ user });
     });
   });
@@ -75,6 +89,13 @@ export const logout = (req, res, next) => {
       if (destroyErr) return next(destroyErr);
 
       res.clearCookie(config.session.cookieName);
+
+      // Content negotiation:
+      // Browser form POST → redirect to login
+      // API client       → JSON 200 (Postman)
+      if (req.accepts('html')) {
+        return res.redirect('/auth/login');
+      }
       return res.status(200).json({ message: 'Logged out successfully.' });
     });
   });

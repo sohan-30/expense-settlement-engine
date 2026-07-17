@@ -21,7 +21,7 @@ export const createExpense = async (client, { groupId, paidBy, description, amou
      RETURNING id, group_id, paid_by, description, amount_paise, split_type, created_at`,
     [groupId, paidBy, description, amountPaise, splitType]
   );
-  return rows[0];
+  return { ...rows[0], amount_paise: Number(rows[0].amount_paise) };
 };
 
 /**
@@ -51,7 +51,7 @@ export const createExpenseSplitsBatch = async (client, splits) => {
 
   try {
     const { rows } = await client.query(sql, values);
-    return rows;
+    return rows.map(r => ({ ...r, share_paise: Number(r.share_paise) }));
   } catch (err) {
     // DB-level UNIQUE guard — catches race conditions the service pre-check cannot prevent.
     if (err.code === '23505') throw new ConflictError('Duplicate participant in splits.');
@@ -78,7 +78,7 @@ export const findExpensesByGroup = async (groupId, { limit, offset }) => {
      LIMIT $2 OFFSET $3`,
     [groupId, limit, offset]
   );
-  return rows;
+  return rows.map(r => ({ ...r, amount_paise: Number(r.amount_paise) }));
 };
 
 /**
@@ -113,7 +113,7 @@ export const findExpenseByIdAndGroup = async (expenseId, groupId) => {
      WHERE e.id = $1 AND e.group_id = $2`,
     [expenseId, groupId]
   );
-  return rows.length > 0 ? rows[0] : null;
+  return rows.length > 0 ? { ...rows[0], amount_paise: Number(rows[0].amount_paise) } : null;
 };
 
 /**
@@ -133,7 +133,7 @@ export const findSplitsByExpense = async (expenseId) => {
      ORDER BY es.user_id ASC`,
     [expenseId]
   );
-  return rows;
+  return rows.map(r => ({ ...r, share_paise: Number(r.share_paise) }));
 };
 
 export const deleteExpense = async (expenseId, groupId) => {
@@ -191,6 +191,10 @@ export const findExpenseAggregates = async ({ groupId, client } = {}) => {
   const { rows } = client
     ? await client.query(sql, params)
     : await query(sql, params);
-  return rows;
+  return rows.map(r => ({
+    ...r,
+    total_paid: Number(r.total_paid),
+    total_share: Number(r.total_share)
+  }));
 };
 

@@ -693,7 +693,7 @@
           }
         },
         {
-          "name": "GET /settlement-suggestions",
+          "name": "GET /settlements/suggestions",
           "event": [
             {
               "listen": "test",
@@ -703,7 +703,7 @@
                   "var suggestions = pm.response.json().suggestions;",
                   "pm.test('At least one suggestion', () => pm.expect(suggestions.length).to.be.at.least(1));",
                   "pm.test('All amounts are positive', () => {",
-                  "  suggestions.forEach(s => pm.expect(s.amount).to.be.above(0));",
+                  "  suggestions.forEach(s => pm.expect(s.amountPaise).to.be.above(0));",
                   "});",
                   "pm.test('No self-transfers in suggestions', () => {",
                   "  suggestions.forEach(s => pm.expect(s.fromUserId).to.not.equal(s.toUserId));",
@@ -717,7 +717,7 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlement-suggestions", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "settlement-suggestions"] }
+            "url": { "raw": "{{base_url}}/groups/{{group_id}}/settlements/suggestions", "host": ["{{base_url}}"], "path": ["groups", "{{group_id}}", "settlements", "suggestions"] }
           }
         }
       ]

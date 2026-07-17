@@ -58,7 +58,11 @@ export const findSettlementAggregates = async ({ groupId, client } = {}) => {
   const { rows } = client
     ? await client.query(sql, params)
     : await query(sql, params);
-  return rows;
+  return rows.map(r => ({
+    ...r,
+    total_sent: Number(r.total_sent),
+    total_received: Number(r.total_received)
+  }));
 };
 
 /**
@@ -76,7 +80,7 @@ export const insertSettlement = async (client, { groupId, fromUser, toUser, amou
      RETURNING id, group_id, from_user, to_user, amount_paise, created_by, created_at`,
     [groupId, fromUser, toUser, amountPaise, createdBy]
   );
-  return rows[0];
+  return { ...rows[0], amount_paise: Number(rows[0].amount_paise) };
 };
 
 /**
@@ -101,7 +105,7 @@ export const findSettlementsByGroup = async (groupId, { limit, offset }) => {
      LIMIT $2 OFFSET $3`,
     [groupId, limit, offset]
   );
-  return rows;
+  return rows.map(r => ({ ...r, amount_paise: Number(r.amount_paise) }));
 };
 
 /**

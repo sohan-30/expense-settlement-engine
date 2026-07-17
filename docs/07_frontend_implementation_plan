@@ -1,0 +1,1352 @@
+# Frontend Architecture & Implementation Plan
+## Expense Settlement Engine — Milestone 8
+
+> **Status**: Approved with Refinements · Ready for Implementation
+>
+> Acting as: Senior Frontend Engineer · Senior Software Architect · Product Designer · UX Engineer · Technical Interviewer
+
+---
+
+## Table of Contents
+
+1. [User Personas](#1-user-personas)
+2. [Information Architecture](#2-information-architecture)
+3. [User Flows](#3-user-flows)
+4. [Low-Fidelity Wireframes](#4-low-fidelity-wireframes)
+5. [Frontend Folder Structure](#5-frontend-folder-structure)
+6. [Reusable Components](#6-reusable-components)
+7. [Page-to-Endpoint Mapping](#7-page-to-endpoint-mapping)
+8. [Fetch API Usage](#8-fetch-api-usage)
+9. [Forms](#9-forms)
+10. [Responsive Strategy](#10-responsive-strategy)
+11. [Accessibility](#11-accessibility)
+12. [Bootstrap Strategy](#12-bootstrap-strategy)
+13. [Frontend State Management](#13-frontend-state-management)
+14. [Error Handling Strategy](#14-error-handling-strategy)
+15. [Frontend Security](#15-frontend-security)
+16. [Performance](#16-performance)
+17. [Future Version 2](#17-future-version-2)
+18. [Technical Interview Discussion](#18-technical-interview-discussion)
+19. [Design Critique](#19-design-critique)
+20. [Final Implementation Roadmap](#20-final-implementation-roadmap)
+
+---
+
+## 1. User Personas
+
+### Persona A — The Organizer (Alice)
+**Context**: Trip lead, roommate, or event coordinator.
+
+**Needs**:
+- Create and manage groups
+- Record expenses on behalf of the group
+- Monitor who owes whom
+- Trigger settlements when debts are due
+
+**Workflow**:
+```
+Create Group → Add Members → Add Expenses → View Balances → Initiate Settlements
+```
+
+**Key Pain Points**:
+- Needs to see the group's financial picture at a glance
+- Needs to know *who* owes *whom* without doing math
+- Needs to know when a settlement actually landed (idempotency)
+
+---
+
+### Persona B — The Participant (Bob / Charlie)
+**Context**: Roommate, trip member, event attendee.
+
+**Needs**:
+- See their personal net balance (what they owe)
+- See the expense history to audit amounts
+- Pay their share by recording settlements
+
+**Workflow**:
+```
+Login → View Group → Check My Balance → See Settlement Suggestions → Record Payment
+```
+
+**Key Pain Points**:
+- Wants to know exactly what they owe and to whom
+- Wants to confirm a payment was recorded (no double payment)
+- Does not want to create expenses — mostly a consumer
+
+---
+
+### Persona C — The Technical Interviewer (Observer)
+**Context**: Reading the UI to understand backend engineering decisions.
+
+**Needs**:
+- See how RBAC is reflected in UI (context-aware action buttons)
+- See the immutable ledger (no "edit expense" button)
+- See the dynamic balance engine working live
+- See the settlement suggestion algorithm output
+- See idempotency in action (replay same settlement, get same ID)
+
+**Workflow**:
+```
+Dashboard → Group Detail → Balance Panel → Settlement Suggestions → Execute Settlement → Verify History
+```
+
+---
+
+## 2. Information Architecture
+
+### Page Hierarchy
+
+```
+/ (Landing / Redirect)
+│
+├── /auth/login              Login
+├── /auth/register           Register
+│
+└── /dashboard               Dashboard (Groups List)
+    │
+    └── /groups/:id          Group Detail
+        │
+        ├── /groups/:id              Tab: Overview + Members
+        ├── /groups/:id?tab=expenses  Tab: Expense Ledger
+        ├── /groups/:id?tab=balances  Tab: Balance Engine
+        ├── /groups/:id?tab=suggestions Tab: Settlement Suggestions
+        └── /groups/:id?tab=history   Tab: Settlement History
+```
+
+### Navigation Model
+
+- **Primary Navigation**: Top navbar with Dashboard link, current user name, logout
+- **Group Navigation**: Tab-based within a group — **5 tabs**: Overview · Expenses · Balances · Suggestions · History
+- **No sidebar needed** at this scale — tabs keep it clean and mobile-friendly
+- **Breadcrumbs**: Dashboard → Group Name → Tab Name
+
+### Why Suggestions and History Are Intentionally Separated
+
+In the original plan, Balances and Settlement Suggestions were co-located on one tab, and Settlement History was on another tab labelled "Settlements". The approved refinement separates them into four distinct tabs:
+
+| Tab | Contents | Why Separate |
+|-----|----------|--------------|
+| **Balances** | Net balance cards per member + Σ invariant | Shows the *current state* of the balance engine |
+| **Suggestions** | Graph algorithm output (who should pay whom) | Demonstrates the debt simplification algorithm independently |
+| **History** | Chronological list of recorded settlements | The immutable settlement ledger — audit trail |
+
+**Design rationale**: Balances answers "where do we stand?" Suggestions answers "how do we fix it?" History answers "what have we done?" These are three conceptually distinct questions that an interviewer will want to examine independently. Merging them onto one page obscures each concept.
+
+### URL Design
+
+| URL | Page |
+|-----|------|
+| `/` | Redirect → `/dashboard` if authenticated, else `/auth/login` |
+| `/auth/login` | Login page |
+| `/auth/register` | Register page |
+| `/dashboard` | Groups list |
+| `/groups/:id` | Group detail — defaults to Overview tab |
+| `/groups/:id?tab=expenses` | Group detail — Expenses tab |
+| `/groups/:id?tab=balances` | Group detail — Balances tab |
+| `/groups/:id?tab=suggestions` | Group detail — Settlement Suggestions tab |
+| `/groups/:id?tab=history` | Group detail — Settlement History tab |
+
+> **Design Note**: All group sub-pages are served as a **single group detail page** with a tab component, not separate routes. This avoids EJS code duplication while keeping URLs bookmarkable via `?tab=` query parameter. The server reads `?tab` and passes it as a template variable to pre-activate the correct tab.
+
+---
+
+## 3. User Flows
+
+### Primary Flow — Full Golden Path
+
+```
+Register
+  → POST /auth/register
+  → Redirect to /dashboard
+
+Login
+  → POST /auth/login
+  → Redirect to /dashboard
+
+Dashboard
+  → GET /groups (shows all user's groups)
+  → Click "Create Group" → modal form
+  → POST /groups → refresh dashboard
+
+Group Detail — Overview
+  → GET /groups/:id
+  → GET /groups/:id/members
+  → See member list with roles
+  → Owner/Admin: "Add Member" button visible
+  → Owner: "Remove Member" button visible per row
+
+Group Detail — Expenses Tab
+  → GET /groups/:id/expenses
+  → See paginated ledger
+  → "Add Expense" button visible to all members
+  → POST /groups/:id/expenses (Fetch) → toast success → table row prepended
+  → DELETE visible only on:
+      - Member's own expenses
+      - Admin/Owner for any expense
+  → DELETE /groups/:id/expenses/:id (Fetch) → row fades out → toast
+
+Group Detail — Balances Tab
+  → GET /groups/:id/balances (on tab open)
+  → Net Balance Cards per member
+  → Below cards: Settlement Suggestions Panel
+  → GET /groups/:id/settlements/suggestions
+  → Each suggestion has a "Record Payment" button (visible only if I am the debtor)
+
+Settlement Flow
+  → Click "Record Payment" on suggestion
+  → Confirmation modal (shows amount, to person)
+  → POST /groups/:id/settlements (Fetch, with X-Idempotency-Key generated client-side as UUID)
+  → 201 → toast "Payment recorded"
+  → 200 (replay) → toast "Already recorded (idempotent replay)"
+  → Balance cards refresh (Fetch GET /balances again)
+
+Group Detail — Settlements Tab
+  → GET /groups/:id/settlements
+  → Chronological list of all recorded settlements
+  → Paginated
+
+Logout
+  → POST /auth/logout (Fetch)
+  → Redirect to /auth/login
+```
+
+### Secondary Flows
+
+**Remove Member (Owner/Admin)**:
+```
+Members list → "Remove" button → Confirmation modal
+  → DELETE /groups/:id/members/:userId
+  → 200 → row removed + toast
+  → 403 (owner cannot leave) → error toast
+```
+
+**Duplicate Group Name PATCH (Admin/Owner)**:
+```
+Overview tab → "Edit Name" inline → PATCH /groups/:id
+  → 200 → name updated in DOM
+```
+
+**Pagination**:
+```
+Expenses tab → page controls → server-rendered full reload with ?page= query param
+```
+
+---
+
+## 4. Low-Fidelity Wireframes
+
+### 4.1 Login Page (`/auth/login`)
+
+```
+┌─────────────────────────────────────────────────────┐
+│              Expense Settlement Engine               │
+│           A Transaction-Safe Platform                │
+├─────────────────────────────────────────────────────┤
+│                                                     │
+│          ┌────────────────────────────┐             │
+│          │         Sign In            │             │
+│          │                            │             │
+│          │  Email                     │             │
+│          │  ┌────────────────────┐    │             │
+│          │  │ user@example.com   │    │             │
+│          │  └────────────────────┘    │             │
+│          │                            │             │
+│          │  Password                  │             │
+│          │  ┌────────────────────┐    │             │
+│          │  │ ••••••••           │    │             │
+│          │  └────────────────────┘    │             │
+│          │                            │             │
+│          │  [    Sign In    ]         │             │
+│          │                            │             │
+│          │  Don't have an account?    │             │
+│          │  Register →                │             │
+│          └────────────────────────────┘             │
+│                                                     │
+└─────────────────────────────────────────────────────┘
+```
+
+---
+
+### 4.2 Register Page (`/auth/register`)
+
+```
+┌─────────────────────────────────────────────────────┐
+│              Expense Settlement Engine               │
+├─────────────────────────────────────────────────────┤
+│                                                     │
+│          ┌────────────────────────────┐             │
+│          │       Create Account        │             │
+│          │                            │             │
+│          │  Name                      │             │
+│          │  ┌────────────────────┐    │             │
+│          │  │ Alice              │    │             │
+│          │  └────────────────────┘    │             │
+│          │                            │             │
+│          │  Email                     │             │
+│          │  ┌────────────────────┐    │             │
+│          │  │ alice@example.com  │    │             │
+│          │  └────────────────────┘    │             │
+│          │                            │             │
+│          │  Password                  │             │
+│          │  ┌────────────────────┐    │             │
+│          │  │ ••••••••           │    │             │
+│          │  └────────────────────┘    │             │
+│          │  ⓘ Min 8 chars, 1 digit   │             │
+│          │                            │             │
+│          │  [    Create Account  ]    │             │
+│          │                            │             │
+│          │  Already registered?       │             │
+│          │  Sign In →                 │             │
+│          └────────────────────────────┘             │
+└─────────────────────────────────────────────────────┘
+```
+
+---
+
+### 4.3 Dashboard (`/dashboard`)
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ [≡ ESE]  Dashboard          [🌙]  Alice ▾  [Sign Out]   │
+├──────────────────────────────────────────────────────────┤
+│                                                          │
+│  My Groups                          [+ Create Group]     │
+│  ─────────────────────────────────────────────────────   │
+│                                                          │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐   │
+│  │ Weekend Trip │  │ Apartment    │  │  Office Lunch│   │
+│  │              │  │              │  │              │   │
+│  │  3 members   │  │  4 members   │  │  6 members   │   │
+│  │  You: owner  │  │  You: member │  │  You: admin  │   │
+│  │              │  │              │  │              │   │
+│  │  [View →]    │  │  [View →]    │  │  [View →]    │   │
+│  └──────────────┘  └──────────────┘  └──────────────┘   │
+│                                                          │
+│  ─────────────────────────────────────────────────────   │
+│  [Empty state if no groups]                              │
+│  No groups yet. Create one to get started.               │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+```
+
+---
+
+### 4.4 Group Detail — Overview Tab
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ [≡ ESE]  Dashboard › Weekend Trip      [🌙]  Alice ▾    │
+├──────────────────────────────────────────────────────────┤
+│                                                          │
+│  Weekend Trip                        [✎ Edit Name]       │
+│  Created by Alice (owner)                                │
+│                                                          │
+│  [Overview] [Expenses] [Balances] [Suggestions] [History] │
+│  ────────────────────────────────────────────────        │
+│                                                          │
+│  Members (3)                       [+ Add Member]        │
+│  ┌──────────────────────────────────────────────┐        │
+│  │ Name        Role    Joined        Actions     │        │
+│  │─────────────────────────────────────────────│        │
+│  │ Alice       owner   Jan 1, 2025   —           │        │
+│  │ Bob         admin   Jan 2, 2025   [Remove]    │        │
+│  │ Charlie     member  Jan 3, 2025   [Remove]    │        │
+│  └──────────────────────────────────────────────┘        │
+│                                                          │
+│  [Role badges: owner=primary, admin=warning, member=sec] │
+└──────────────────────────────────────────────────────────┘
+```
+
+---
+
+### 4.5 Group Detail — Expenses Tab
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ [≡ ESE]  Dashboard › Weekend Trip      [🌙]  Alice ▾    │
+├──────────────────────────────────────────────────────────┤
+│  Weekend Trip                                            │
+│  [Overview] [Expenses*] [Balances] [Settlements]         │
+│  ────────────────────────────────────────────────        │
+│                                                          │
+│  Expense Ledger (Immutable)       [+ Add Expense]        │
+│                                                          │
+│  ┌────────────────────────────────────────────────────┐  │
+│  │ Description  Paid By   Amount    Split  Date   ⋮   │  │
+│  │──────────────────────────────────────────────────│  │
+│  │ Dinner       Alice     ₹900.00   EQUAL  Jan 5  [×]│  │
+│  │ Taxi         Bob       ₹200.00   EXACT  Jan 4  [×]│  │
+│  │ Coffee       Alice     ₹100.00   EQUAL  Jan 3  [×]│  │
+│  └────────────────────────────────────────────────────┘  │
+│                                                          │
+│  ⓘ Expenses are immutable financial facts.               │
+│    Deleting an expense reverses its effect on balances.  │
+│                                                          │
+│  ← 1 2 3 →   Showing 1-10 of 23                         │
+└──────────────────────────────────────────────────────────┘
+```
+
+> **Note**: [×] delete button only shown when user is owner/admin OR the creator of that expense. The backend enforces this; the frontend renders it based on `req.user.id === expense.paidBy || role === 'owner' || role === 'admin'` passed via EJS template variables.
+
+---
+
+### 4.6 Group Detail — Balances Tab
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ [≡ ESE]  Dashboard › Weekend Trip      [🌙]  Alice ▾    │
+├──────────────────────────────────────────────────────────┤
+│  Weekend Trip                                            │
+│  [Overview] [Expenses] [Balances*] [Settlements]         │
+│  ────────────────────────────────────────────────        │
+│                                                          │
+│  Net Balances (Dynamic — computed from ledger)           │
+│                                                          │
+│  ┌───────────────┐  ┌───────────────┐  ┌──────────────┐ │
+│  │  Alice        │  │  Bob          │  │  Charlie     │ │
+│  │  ── CREDITOR──│  │  ─ DEBTOR ───│  │  ─ DEBTOR ──│ │
+│  │  +₹600.00     │  │  -₹400.00    │  │  -₹200.00   │ │
+│  └───────────────┘  └───────────────┘  └──────────────┘ │
+│                                                          │
+│  Σ = ₹0 (invariant verified ✓)                          │
+│                                                          │
+│  ──────────────────────────────────────────────────────  │
+│                                                          │
+│  Settlement Suggestions (Graph Algorithm)                │
+│  Minimum transfers to clear all debts                    │
+│                                                          │
+│  ┌────────────────────────────────────────────────────┐  │
+│  │  Bob → Alice    ₹400.00   [Record Payment]         │  │
+│  │  Charlie → Alice ₹200.00  [Record Payment]         │  │
+│  └────────────────────────────────────────────────────┘  │
+│                                                          │
+│  ⓘ "Record Payment" visible only to the debtor          │
+└──────────────────────────────────────────────────────────┘
+```
+
+---
+
+### 4.7 Settlement Confirmation Modal
+
+```
+┌──────────────────────────────────────┐
+│  Confirm Payment                  ×  │
+├──────────────────────────────────────┤
+│                                      │
+│  You are recording a payment of:     │
+│                                      │
+│       ₹400.00 → Alice                │
+│                                      │
+│  This is idempotent — replaying      │
+│  this request will not double-count. │
+│                                      │
+│  [Cancel]   [Record Payment]         │
+└──────────────────────────────────────┘
+```
+
+---
+
+### 4.8 Group Detail — Settlements Tab
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ [≡ ESE]  Dashboard › Weekend Trip      [🌙]  Alice ▾    │
+├──────────────────────────────────────────────────────────┤
+│  Weekend Trip                                            │
+│  [Overview] [Expenses] [Balances] [Settlements*]         │
+│  ────────────────────────────────────────────────        │
+│                                                          │
+│  Settlement History                                      │
+│                                                          │
+│  ┌────────────────────────────────────────────────────┐  │
+│  │ From     To      Amount     Date        ID         │  │
+│  │──────────────────────────────────────────────────│  │
+│  │ Bob      Alice   ₹400.00    Jan 6, 2025  #1        │  │
+│  │ Charlie  Alice   ₹200.00    Jan 6, 2025  #2        │  │
+│  └────────────────────────────────────────────────────┘  │
+│                                                          │
+│  ← 1 →   Showing 1-2 of 2                               │
+└──────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 5. Frontend Folder Structure
+
+### Proposed Structure
+
+```
+src/
+├── views/
+│   ├── layouts/
+│   │   └── main.ejs              # Base HTML shell (navbar, footer, scripts)
+│   │
+│   ├── partials/
+│   │   ├── navbar.ejs            # Top navigation bar
+│   │   ├── flash.ejs             # Flash/error message rendering
+│   │   ├── toast-container.ejs   # Toast anchor div (Vanilla JS populates)
+│   │   ├── pagination.ejs        # Reusable pagination controls
+│   │   └── empty-state.ejs       # Empty state component
+│   │
+│   └── pages/
+│       ├── auth/
+│       │   ├── login.ejs
+│       │   └── register.ejs
+│       ├── dashboard/
+│       │   └── index.ejs         # Groups list
+│       ├── groups/
+│       │   ├── detail.ejs        # Single page, all 5 tabs
+│       │   ├── _tab-overview.ejs    # Overview + Members partial
+│       │   ├── _tab-expenses.ejs    # Expense ledger partial
+│       │   ├── _tab-balances.ejs    # Balance engine partial
+│       │   ├── _tab-suggestions.ejs # Settlement suggestions partial
+│       │   └── _tab-history.ejs     # Settlement history partial
+│       └── errors/
+│           ├── 404.ejs
+│           └── 500.ejs
+│
+└── public/
+    ├── css/
+    │   └── app.css               # Minimal overrides only
+    └── js/
+        ├── app.js                # Global init: theme apply, toast wiring
+        └── modules/
+            ├── theme.js          # Dark/light toggle (localStorage)
+            ├── settlement.js     # Settlement: UUID gen, Fetch, idempotency
+            ├── expense-form.js   # Expense: add (Fetch) + delete (Fetch)
+            └── member-search.js  # Member: add + remove (Fetch)
+```
+
+### Why This Structure?
+
+| Decision | Rationale |
+|----------|-----------|
+| `layouts/main.ejs` | Single HTML shell prevents `<head>` duplication. All pages inherit it. |
+| `partials/` | True reuse — navbar, flash, pagination shared across pages. |
+| `pages/groups/detail.ejs` + `_tab-*.ejs` | `detail.ejs` is the shell; each tab's content is `include()`-ed from its own partial. Prevents a single monolithic file from growing unmanageably large. |
+| `public/js/modules/` | Groups related functions by feature domain rather than dumping all scripts at the top level. Each module exports only what pages need, loaded with `defer`. |
+| `app.js` as global entry point | Initialises theme and shared utilities. Keeps `<script>` tags in the layout minimal. |
+| `app.css` minimal | Bootstrap handles layout. Only project-specific overrides go here. |
+
+### Why `modules/` Scales Better
+
+Flat `public/js/` works at 3–4 files but becomes disorganised quickly:
+- A `modules/` subdirectory makes the JS boundary clear: anything in `modules/` is a feature-specific file, never a global utility.
+- `app.js` is the only file the layout needs to load; it imports or wires the modules needed per page via `data-page` attributes or equivalent.
+- Adding a new feature (e.g., `modules/notifications.js`) does not require touching the layout or any existing module.
+
+---
+
+## 6. Reusable Components
+
+| Component | File | Used In |
+|-----------|------|---------|
+| **Navbar** | `partials/navbar.ejs` | All pages (via layout) |
+| **Flash Messages** | `partials/flash.ejs` | Auth pages, post-form errors |
+| **Toast Container** | `partials/toast-container.ejs` | All pages (via layout) |
+| **Pagination** | `partials/pagination.ejs` | Expense list, Settlement list |
+| **Empty State** | `partials/empty-state.ejs` | Dashboard (no groups), Expense list |
+| **Role Badge** | Inline EJS macro | Members table |
+| **Confirmation Modal** | Inline in `detail.ejs` (reused via JS) | Delete expense, Remove member, Record settlement |
+| **Balance Card** | Inline partial in `detail.ejs` | Balances tab |
+
+### Key Partial Signatures
+
+**pagination.ejs** — receives:
+```javascript
+{ currentPage, totalPages, baseUrl }
+// renders: ← 1 2 3 →
+```
+
+**empty-state.ejs** — receives:
+```javascript
+{ icon, title, message, actionLabel, actionUrl }
+// renders: centered icon + message + optional CTA button
+```
+
+**flash.ejs** — receives:
+```javascript
+// Reads req.flash (if flash middleware is added) OR req.query.error
+{ error, success }
+```
+
+---
+
+## 7. Page-to-Endpoint Mapping
+
+### Authentication Pages
+
+| Page | Endpoints | Rendering | Auth Required |
+|------|-----------|-----------|---------------|
+| `/auth/login` | `POST /auth/login` | **Traditional HTML form POST** | No |
+| `/auth/register` | `POST /auth/register` | **Traditional HTML form POST** | No |
+
+> **Design note — Why traditional form POST for authentication?**
+> The application uses Passport.js with session-based authentication. Passport's `authenticate('local')` middleware is designed to intercept an incoming `application/x-www-form-urlencoded` POST request and validate credentials directly. Using Fetch would bypass this middleware chain, require manual session cookie handling, and add unnecessary complexity.
+>
+> Traditional form POST is the correct and idiomatic pattern for Passport.js. On failure, the server redirects back to the login page with a Flash message (rendered by EJS). On success, Express redirects to `/dashboard`. Zero JavaScript is required for the authentication flow. This also means authentication works correctly even if JavaScript is disabled — a meaningful robustness property.
+>
+> Removing `auth.js` entirely. No Fetch-based login or registration. No inline AJAX validation for auth fields.
+
+### Dashboard
+
+| Page | Endpoints | Rendering | Auth Required |
+|------|-----------|-----------|---------------|
+| `/dashboard` | `GET /groups` | **Server-rendered** | Yes |
+| Create group modal | `POST /groups` | Fetch | Yes |
+
+### Group Detail — All Tabs
+
+| Tab | Endpoints | Rendering | Auth Required |
+|-----|-----------|-----------|---------------|
+| **Overview** | `GET /groups/:id`, `GET /groups/:id/members` | **Server-rendered** | Yes (member) |
+| Add Member | `POST /groups/:id/members` | Fetch | Yes (admin/owner) |
+| Remove Member | `DELETE /groups/:id/members/:userId` | Fetch | Yes (admin/owner) |
+| Edit Group Name | `PATCH /groups/:id` | Fetch | Yes (admin/owner) |
+| **Expenses** | `GET /groups/:id/expenses` | **Server-rendered** | Yes (member) |
+| Add Expense | `POST /groups/:id/expenses` | Fetch | Yes (member) |
+| Delete Expense | `DELETE /groups/:id/expenses/:id` | Fetch | Yes (member+) |
+| **Balances** | `GET /groups/:id/balances` | **Server-rendered** | Yes (member) |
+| **Suggestions** | `GET /groups/:id/settlements/suggestions` | **Server-rendered** | Yes (member) |
+| Record Settlement | `POST /groups/:id/settlements` | Fetch | Yes (member) |
+| **History** | `GET /groups/:id/settlements` | **Server-rendered** | Yes (member) |
+
+> **Note**: `GET /users/search` does not exist in the current backend. For Milestone 8, member addition requires knowing the exact `userId`. Phase 1 will use a simple text input for `userId`. A search endpoint is a Version 2 enhancement.
+
+---
+
+## 8. Fetch API Usage
+
+### Justified Fetch Usage (7 cases)
+
+| # | Operation | Why Fetch (not full reload) |
+|---|-----------|----------------------------|
+| 1 | Create Group (modal) | Stays on dashboard, modal closes, card appends |
+| 2 | Add Expense (modal) | Stays on expenses tab, table row prepends |
+| 3 | Delete Expense | Row fades and is removed; no full reload |
+| 4 | Add Member | Member row appends to table |
+| 5 | Remove Member | Row is removed from table |
+| 6 | Record Settlement | Modal result (success/replay/error); settle button disabled during in-flight |
+| 7 | Balance refresh (after settlement) | Reload only balance cards without full tab reload |
+
+### NOT Justified (full page reload preferred)
+
+| Operation | Why Server-Render |
+|-----------|-------------------|
+| **Login** | Traditional form POST — handled entirely by Passport.js middleware |
+| **Register** | Traditional form POST — handled entirely by Passport.js middleware |
+| **Logout** | Traditional form POST → Express redirect — no JS needed |
+| Dashboard load | Simple read, no interactivity benefit |
+| Expenses tab load | Paginated table, server-rendered faster |
+| Settlements History load | Paginated table, server-rendered faster |
+| Balances tab initial load | All data on page load, no UX gain |
+| Suggestions tab initial load | Algorithm output is read-only on load |
+| Pagination clicks | Standard anchor `?page=N` href is simpler and debuggable |
+
+---
+
+## 9. Forms
+
+### 9.1 Registration Form
+
+| Field | Type | Validation (Client) | Validation (Server) |
+|-------|------|---------------------|---------------------|
+| Name | text | Required, non-empty | Required, trimmed |
+| Email | email | Valid email format | Unique, valid format |
+| Password | password | Min 8 chars, 1 digit (live hint) | Same + bcrypt |
+
+**Error Display**: Flash message rendered by EJS at the top of the form on redirect-back. No JavaScript required.
+
+---
+
+### 9.2 Login Form
+
+| Field | Type | Validation (Client) | Validation (Server) |
+|-------|------|---------------------|---------------------|
+| Email | email | HTML5 `required` + `type="email"` | Passport local strategy |
+| Password | password | HTML5 `required` | Passport local strategy |
+
+**Error Display**: Passport calls `req.flash('error', '...')` on failure and redirects back to `/auth/login`. EJS renders the flash message as a Bootstrap `alert-danger` at the top of the form. Single message: "Invalid email or password." Never field-specific on login — security best practice to not reveal which field is wrong.
+
+**No JavaScript required for authentication.** The form uses `method="POST" action="/auth/login"`.
+
+---
+
+### 9.3 Create Group Form (Modal)
+
+| Field | Type | Validation (Client) | Validation (Server) |
+|-------|------|---------------------|---------------------|
+| Group Name | text | Required, 1–100 chars | Required, 1–100 chars |
+
+---
+
+### 9.4 Add Member Form (Modal)
+
+| Field | Type | Validation (Client) | Validation (Server) |
+|-------|------|---------------------|---------------------|
+| User ID | number | Required, positive integer | Member must exist, not already in group |
+| Role | select | One of: admin, member | Valid role |
+
+> **V1 Limitation**: No user search autocomplete. Raw userId input. Noted as a known limitation in the UI with helper text: *"Ask your group member for their User ID from their profile."* A future `/users/search` endpoint enables autocomplete in V2.
+
+---
+
+### 9.5 Create Expense Form (Modal)
+
+| Field | Type | Validation (Client) | Validation (Server) |
+|-------|------|---------------------|---------------------|
+| Description | text | Required, 1–255 chars | Same |
+| Amount (₹) | number | Required, positive, max 2 decimals | Converted to paise, must be positive integer |
+| Split Type | select | EQUAL or EXACT | Valid split type |
+| Paid By | select (members) | Required | Must be group member |
+| Participants | checkboxes + optional share fields | At least 1 | All must be members; EXACT shares must sum to total |
+
+**Amount Input Strategy**: User enters rupees (`₹ 900.00`), frontend converts to paise (`× 100, Math.round`) before sending to API. This avoids confusing users with paise while keeping the API correct.
+
+---
+
+### 9.6 Settlement Form (Modal — pre-filled from suggestion)
+
+| Field | Type | Source | Validation |
+|-------|------|--------|------------|
+| To User | (read-only) | Suggestion object | Pre-filled |
+| Amount | (read-only, ₹) | Suggestion object | Pre-filled |
+| Idempotency Key | hidden | `crypto.randomUUID()` (generated once on modal open) | Auto-managed |
+
+**Idempotency Key Generation**: Client generates a UUID v4 using `crypto.randomUUID()` (available in all modern browsers). It is generated **once when the modal opens** and stored in a `data-key` attribute. This prevents double-submission on accidental double-click.
+
+---
+
+### 9.7 Validation Strategy Summary
+
+```
+Client-side (JavaScript):
+  → Empty field detection
+  → Type checks (number, email format)
+  → Length limits
+  → Amount conversion (₹ → paise)
+  → Immediate feedback (no submit required)
+
+Server-side (Express validators):
+  → All constraints re-validated (trust-nothing)
+  → Business rules (membership, net balance)
+  → 400 / 422 responses displayed as toast errors
+
+Error Display Priority:
+  1. Field-level: inline text below input (red, small)
+  2. Form-level: dismissible alert at top of form
+  3. Network/server: toast notification (bottom-right)
+```
+
+---
+
+## 10. Responsive Strategy
+
+### Breakpoint Strategy (Bootstrap defaults)
+
+| Breakpoint | Device | Layout Changes |
+|------------|--------|----------------|
+| `≥ 1200px` (xl) | Desktop | Full table, sidebar room, multi-column balance cards |
+| `≥ 768px` (md) | Tablet | Tables scroll horizontally, 2-col balance cards |
+| `< 768px` (sm/xs) | Mobile | Stack everything, hamburger nav, cards full-width |
+
+### Component Adaptations
+
+**Navbar**:
+- Desktop: full links visible
+- Mobile: `navbar-toggler` (hamburger), collapse menu
+
+**Balance Cards**:
+- Desktop: `row-cols-3` (3 per row)
+- Tablet: `row-cols-2`
+- Mobile: `row-cols-1` (stacked)
+
+**Expense/Settlement Tables**:
+- Desktop: all columns visible
+- Tablet: hide low-priority columns (e.g., split type)
+- Mobile: `table-responsive` wrapper + horizontal scroll. Consider card-based layout on very small screens.
+
+**Modals**:
+- Remain centered, `modal-dialog-scrollable` for long content
+- Full-width on mobile: `modal-fullscreen-sm-down`
+
+**Forms**:
+- Always stack vertically on mobile
+- Multi-column layouts only on `md+`
+
+---
+
+## 11. Accessibility
+
+### Key Practices
+
+| Area | Implementation |
+|------|----------------|
+| **Labels** | Every `<input>` has an associated `<label for="...">`. No placeholder-only labels. |
+| **Buttons** | Descriptive text, not just icons. Icon-only buttons get `aria-label`. |
+| **Tables** | `<th scope="col">` headers, `role="table"` if dynamic |
+| **Modals** | `aria-labelledby` → modal title. Focus trapped inside modal when open. |
+| **Alerts** | `role="alert"` on flash messages for screen reader announcement |
+| **Toast** | `aria-live="polite"` on toast container |
+| **Keyboard** | Full tab order. Modal closes on Escape. Confirm modal default focus on Cancel (safe default). |
+| **Color** | Bootstrap's default contrast ratios meet WCAG AA. Dark mode also meets AA. |
+| **Skip link** | `<a href="#main-content" class="visually-hidden-focusable">Skip to main content</a>` |
+
+### Bootstrap Accessibility Helpers Used
+
+- `visually-hidden` / `visually-hidden-focusable`
+- `aria-current="page"` on active nav links
+- `aria-expanded` on collapsible elements
+- Bootstrap modal's built-in focus management
+
+---
+
+## 12. Bootstrap Strategy
+
+### Why Bootstrap 5 Defaults Are Preferred
+
+Bootstrap's default components are designed to be accessible, responsive, and consistent. Custom CSS creates maintenance burden without proportional benefit for this type of "engineering dashboard" UI.
+
+### Component Usage Plan
+
+| Bootstrap Component | Usage | Notes |
+|--------------------|-------|-------|
+| **Cards** | Group cards on dashboard; Balance cards | `card`, `card-body`, `card-title` |
+| **Tables** | Expense/Settlement/Member lists | `table table-striped table-hover table-responsive` |
+| **Grid** | Page layout, card rows | `container`, `row`, `col-md-*` |
+| **Navbar** | Top nav | `navbar-expand-md`, `navbar-dark bg-dark` |
+| **Tabs** | Group detail tabs | `nav nav-tabs`, tab content panels |
+| **Badges** | Role display (owner/admin/member) | `badge bg-primary`, `badge bg-warning` |
+| **Alerts** | Flash messages | `alert alert-danger alert-dismissible fade show` |
+| **Toasts** | Success/error notifications | `toast` + `Toast` JS class |
+| **Modal** | Create group, add expense, confirm actions | `modal`, `modal-dialog`, `modal-content` |
+| **Accordion** | (Optional) Expense splits detail view | `accordion` for expand/collapse |
+| **Pagination** | Expense / Settlement page controls | `pagination`, `page-item`, `page-link` |
+| **Spinners** | Loading state during Fetch | `spinner-border spinner-border-sm` |
+| **Icons** | Bootstrap Icons CDN | `bi bi-plus`, `bi bi-trash`, etc. |
+
+### Dark Mode (Bootstrap 5.3 Color Modes)
+
+```html
+<!-- Applied to <html> element —— dark is the default -->
+<html data-bs-theme="dark">
+<!-- OR -->
+<html data-bs-theme="light">
+```
+
+```javascript
+// modules/theme.js — runs synchronously in <head> to prevent FOUC
+// Default is 'dark' — the engineering dashboard aesthetic.
+const saved = localStorage.getItem('theme') ?? 'dark';
+document.documentElement.setAttribute('data-bs-theme', saved);
+
+function toggleTheme() {
+  const current = document.documentElement.getAttribute('data-bs-theme');
+  const next = current === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-bs-theme', next);
+  localStorage.setItem('theme', next);
+  // Update navbar toggle icon
+  document.getElementById('theme-icon').className =
+    next === 'dark' ? 'bi bi-sun' : 'bi bi-moon-stars';
+}
+```
+
+**Default theme: Dark.** This is the correct default for an engineering dashboard — dark is the natural environment for terminal, code editor, and database tool users. Light mode is available via the navbar toggle (`🌙 / ☀` icon), stored in `localStorage`. No backend persistence required.
+
+No custom CSS variables needed. Bootstrap 5.3's color mode system handles all component theming automatically.
+
+---
+
+## 13. Frontend State Management
+
+### State Categories
+
+| State | Storage | Mechanism |
+|-------|---------|-----------|
+| **Authentication** | Server session (PostgreSQL session store) | `req.user` available in all EJS templates |
+| **Current User** | Passed by server to EJS via `res.locals` | `res.locals.currentUser = req.user` in middleware |
+| **Theme Preference** | `localStorage` | `theme.js` reads on load, toggles on user action |
+| **Active Tab** | URL query param `?tab=expenses` | Server reads `req.query.tab`, passes to EJS |
+| **Pagination State** | URL query param `?page=2` | Server reads `req.query.page`, passes to EJS |
+| **Modal Data** | `data-*` attributes on trigger buttons | JS reads `dataset.*` on modal open |
+| **In-flight Fetch** | Ephemeral JS variable | Cleared after response |
+
+### No Client-Side Store Needed
+
+Since the application is server-rendered, there is no need for a Redux/Zustand/signal-style store. The server is the source of truth. The only client-side state that persists across pages is the theme preference.
+
+### `res.locals` Middleware (to be added to `app.js`)
+
+```javascript
+// middleware/setLocals.js
+export const setLocals = (req, res, next) => {
+  res.locals.currentUser = req.user || null;
+  res.locals.isAuthenticated = req.isAuthenticated();
+  next();
+};
+```
+
+This makes `currentUser` and `isAuthenticated` available in every EJS template without explicitly passing them in every `res.render()` call.
+
+---
+
+## 14. Error Handling Strategy
+
+### Error Categories and Responses
+
+| Error Type | HTTP Code | Handling |
+|------------|-----------|----------|
+| **Unauthenticated** | 401 | Redirect to `/auth/login` |
+| **Forbidden** | 403 | Render `403.ejs` or toast |
+| **Not Found** | 404 | Render `errors/404.ejs` |
+| **Validation** | 400 | Inline field errors or error toast |
+| **Business Rule** | 422 | Error toast with server message |
+| **Conflict** | 409 | Toast: "Already being processed" |
+| **Server Error** | 500 | Render `errors/500.ejs` |
+| **Network error** | — | Toast: "Network error. Check connection." |
+
+### Flash Messages vs Toasts
+
+| Mechanism | When Used |
+|-----------|-----------|
+| **Flash messages** (server-rendered) | After server-side redirects (e.g., failed form post redirect-back) |
+| **Toasts** (client-side JS) | After Fetch calls — success and error |
+
+### Toast API (Design)
+
+```javascript
+// toast.js
+function showToast(message, type = 'success') {
+  // type: 'success' | 'danger' | 'warning' | 'info'
+  // Creates Bootstrap Toast, auto-dismisses after 4s
+}
+```
+
+### 404 / 500 Error Pages
+
+Both render a minimal page (using the main layout) with:
+- Clear error title
+- Friendly message
+- "← Back to Dashboard" link
+- HTTP status code shown subtly
+
+---
+
+## 15. Frontend Security
+
+### CSRF Protection
+
+The backend uses `sameSite: 'lax'` on the session cookie, which prevents cross-site POST requests from being authenticated. This provides baseline CSRF protection for the session cookie.
+
+**Additional consideration**: The current backend has no CSRF token middleware (e.g., `csurf`). For Fetch-based requests from the same origin, `sameSite: lax` is sufficient. If traditional `<form>` POSTs were used extensively, a CSRF token would be needed. Since all mutating operations go through Fetch, this is acceptable for V1.
+
+### Session Cookie Security
+
+- `httpOnly: true` — XSS cannot steal the cookie via JavaScript
+- `secure: true` in production — HTTPS only
+- `sameSite: 'lax'` — no cross-site request forgery
+
+### EJS Output Escaping
+
+EJS uses `<%= %>` (escaped) by default. Use `<%- %>` (unescaped) **only** for trusted, pre-sanitized HTML (e.g., rendering partial files). Never pass user input through `<%-`.
+
+**Rule**: All user-controlled data (names, descriptions, email) must go through `<%= %>`.
+
+### XSS Considerations
+
+- No `innerHTML` with user data in JavaScript. Use `textContent` or DOM APIs.
+- Fetch response data inserted into the DOM must be set via `textContent`, not `innerHTML`.
+- If HTML building is needed, use template literals only with sanitized values.
+
+### Secrets
+
+- No API keys, session secrets, or database URLs in client-side JS or EJS templates
+- No `console.log(req.user)` in production that might expose sensitive fields
+
+### Safe Fetch
+
+```javascript
+// Always check response.ok before processing
+const res = await fetch(url, options);
+if (!res.ok) {
+  const data = await res.json();
+  showToast(data.error || 'An error occurred.', 'danger');
+  return;
+}
+```
+
+---
+
+## 16. Performance
+
+### Static Assets
+
+| Asset | Strategy |
+|-------|---------|
+| Bootstrap CSS | CDN (`cdn.jsdelivr.net/npm/bootstrap@5.3`) — cached globally |
+| Bootstrap Icons | CDN — same CDN cache benefit |
+| Bootstrap JS bundle | CDN |
+| `app.css` | Local — served by Express static, ~1-2KB |
+| `theme.js` | Local, inline in `<head>` — runs before render to prevent FOUC |
+| Feature JS files | Local, deferred with `defer` attribute |
+
+### Why CDN for Bootstrap
+
+- Zero build tooling required (no Webpack/Vite)
+- Browser-level caching across sites (if same CDN URL used)
+- No version management burden in the project
+- Acceptable risk: if CDN is unavailable, page degrades gracefully (no JS errors, just unstyled)
+
+### Image Loading
+
+- No user-uploaded images in V1
+- Group/user avatars: use Bootstrap Icons or letter-based avatar (CSS `::before` with initials)
+- No `<img>` lazy loading needed
+
+### Avoiding Unnecessary Requests
+
+- Dashboard loads all groups in **one** API call (`GET /groups` returns all user groups)
+- Group detail loads overview + members in **two** parallel calls (server-side, during `res.render`)
+- Balance tab fetches balances + suggestions together in the initial server render
+- No polling. No WebSocket. Static data, refreshed on navigation.
+
+### `defer` for JS
+
+```html
+<!-- In layout head — theme runs synchronously to prevent flash -->
+<script src="/js/theme.js"></script>
+
+<!-- Feature JS deferred — don't block rendering -->
+<script src="/js/toast.js" defer></script>
+<script src="/js/expense.js" defer></script>
+```
+
+---
+
+## 17. Future Version 2
+
+### V2 Enhancements (Discussed, NOT implemented in V1)
+
+| Feature | Technology | Why deferred |
+|---------|------------|-------------|
+| **React frontend** | React + Vite | Intentionally deferred — see rationale below |
+| **Real-time balance updates** | WebSockets (Socket.io) | Requires significant backend changes to broadcasting architecture |
+| **Push notifications** | Web Push API | Requires service workers, VAPID keys |
+| **Charts** | Chart.js / Recharts | "Balance over time" charts would require historical balance snapshots — not stored in V1's immutable ledger model |
+| **JWT auth** | jsonwebtoken | Session auth is correct for browser clients. JWT is relevant if a mobile app is added. |
+| **User search autocomplete** | `/users/search?q=` endpoint | Requires a new backend endpoint. V1 workaround: provide userId from profile page. |
+| **Expense editing** | Application-layer reversal entry | Architecturally supported (immutable ledger), but not exposed in V1 UI for simplicity |
+| **Email notifications** | Nodemailer + queue | Infrastructure work beyond scope |
+| **OAuth Google login** | Already 501 in V1 | Backend stub exists; V2 just needs UI |
+
+### Why React Is Intentionally Deferred to Version 2
+
+React is not a poor choice. It is a deliberate Version 2 decision.
+
+The reason is architectural clarity. A React frontend shifts much of the application's complexity into the client layer — through component state management, client-side routing, and client-side rendering. This is the right tradeoff when the goal is building a rich interactive product.
+
+But the goal of this project is different. The goal is to showcase backend engineering. The backend contains the interesting decisions: session-based authentication, an immutable expense ledger, a dynamic balance engine, a graph-based debt simplification algorithm, ACID transactions with advisory locking, and idempotent settlement writes.
+
+Using EJS keeps the request lifecycle transparent. The HTML rendered in the browser directly reflects the data produced by the backend. There is no additional abstraction layer between the server response and the rendered page. This makes important backend concepts — including how session authentication flows through middleware, how the balance engine computes net values dynamically, how the debt simplifier produces minimal transfer suggestions, and how role-based authorization gates UI elements — immediately observable by an interviewer navigating the application.
+
+React is intentionally planned as a Version 2 enhancement after the backend is fully demonstrated and the V1 frontend is complete.
+
+### V2 Architecture Notes
+
+When React is added in V2:
+- Keep the Express backend as a pure JSON API (zero changes to existing endpoints)
+- Remove EJS dependency entirely
+- Move session management to consider `sameSite: none` + `secure` for cross-origin cookies or switch to JWT for mobile clients
+
+---
+
+## 17b. Backend Concepts → UI Representation Matrix
+
+This matrix maps each backend engineering decision to its corresponding UI representation. It is intended to be legible to a technical interviewer navigating the application.
+
+| Backend Concept | UI Representation | Where to See It |
+|-----------------|-------------------|-----------------|
+| **Immutable Expense Ledger** | Expense Timeline — append-only table, no edit button, label: *"Immutable Ledger"* | Expenses tab |
+| **Dynamic Balance Engine** | Net Balance Cards — recomputed on every request from the ledger, label: *"Dynamic — not stored"* | Balances tab |
+| **Graph-Based Debt Simplification** | Settlement Suggestions Panel — output of the greedy two-pointer algorithm, label: *"O(n log n) Greedy Algorithm"* | Suggestions tab |
+| **Role-Based Authorization (RBAC)** | Context-aware action buttons — Add/Remove Member hidden for `member` role; Delete Expense gated by ownership | All tabs |
+| **ACID Transactions** | Immediate balance consistency — after recording a settlement, balance cards refresh and reflect the payment with no stale data | Balances tab |
+| **Idempotent Settlements** | Settle button disabled during in-flight request; replay returns same settlement ID with toast *"Already recorded"* | Suggestions tab |
+| **Session Authentication** | Server-rendered pages behind session gate; logout destroys session and redirects; Passport middleware handles all auth | Login / Register / Navbar |
+| **Zero-Sum Balance Invariant** | Σ badge below balance cards: *"Σ = ₹0 ✓"* | Balances tab |
+| **Passport.js Middleware Chain** | Traditional form POST for login/register — request flows through Passport before reaching the controller | Login / Register |
+| **Pagination (Offset/Limit)** | Page controls on Expenses and History tabs — `?page=N` query params, server-rendered | Expenses tab, History tab |
+
+---
+
+## 18. Technical Interview Discussion
+
+### Decision 1: SSR with EJS over React
+
+**Why chosen**: React would shift much of the application's complexity into the client layer through component state management, routing, and client-side rendering. Since the purpose of this project is to showcase backend engineering rather than frontend framework expertise, using EJS keeps the request lifecycle transparent. The HTML rendered in the browser directly reflects the data produced by the backend without an additional abstraction layer. This makes important backend concepts — session authentication, the immutable expense ledger, dynamic balance computation, graph-based debt simplification, and role-based authorization — much easier for interviewers to observe and discuss.
+
+**Alternative**: React SPA
+
+**Tradeoff**: React enables richer interactivity but requires Webpack/Vite, a component framework, and client-side routing. These are the right tradeoffs for a product-focused frontend. For an engineering demonstration frontend, this is out-of-scope complexity. React is planned for Version 2.
+
+**Interview Q**: *"Why didn't you use React?"* → "React is intentionally deferred to Version 2. The goal of Version 1 is to demonstrate backend engineering. EJS keeps the request lifecycle visible — the HTML reflects the backend data without any additional abstraction layer."
+
+---
+
+### Decision 2: Tab-based group detail over separate routes
+
+**Why chosen**: One EJS file for four tabs avoids code duplication. The `?tab=` query parameter makes tabs bookmarkable. Server reads it and passes `activeTab` to EJS.
+
+**Alternative**: Separate routes (`/groups/:id/expenses`, `/groups/:id/balances`, etc.) each rendering their own EJS template.
+
+**Tradeoff**: Separate routes are simpler to reason about per-file but require duplicating the nav/header structure. A shared layout partially mitigates this but adds `include` complexity.
+
+---
+
+### Decision 3: Fetch only where it meaningfully improves UX
+
+**Why chosen**: Traditional form posts with redirects are simpler, debuggable in browser DevTools, and require no JavaScript to work. Fetch is used only where the UX gain is concrete (no flash, inline errors, partial DOM updates).
+
+**Alternative**: SPA-style Fetch for everything.
+
+**Tradeoff**: Full Fetch requires error handling in every JS handler. Traditional forms degrade gracefully. A hybrid approach (the one chosen) requires discipline about what's in which category.
+
+---
+
+### Decision 4: Client-generated idempotency keys (UUID v4)
+
+**Why chosen**: The backend requires a UUID v4 for `X-Idempotency-Key`. Generating it on the client, once per modal open, gives the user the ability to retry without re-generating. The same key on retry = idempotent replay = safe.
+
+**Alternative**: Server-generated idempotency key on first request.
+
+**Tradeoff**: Server-generated removes client-side UUID dependency but requires a two-step protocol (get key, then use key). Client generation is simpler and correct.
+
+**Interview Q**: *"What happens if the user clicks 'Record Payment' twice?"* → "The first click generates a UUID and POSTs it. The second click (same modal) uses the same UUID. The server returns 200 with the cached response — the payment is recorded once."
+
+---
+
+### Decision 5: `res.locals` for currentUser
+
+**Why chosen**: Avoids explicitly passing `user` in every `res.render()` call. One middleware sets `res.locals.currentUser` once, and all EJS templates can access `currentUser.name`, `currentUser.id` etc.
+
+**Alternative**: Explicitly pass user in every controller.
+
+**Tradeoff**: `res.locals` is implicit — a developer must know this middleware runs. Explicit is always more visible. But at this scale, `res.locals` is a well-established Express pattern.
+
+---
+
+## 19. Design Critique
+
+### Weaknesses Identified
+
+**1. No user search for adding members (V1 limitation)**
+- UX friction: users must know the exact `userId` of someone they want to add
+- Mitigation: Show each user their ID prominently on a profile page
+- V2 fix: `/users/search?q=` endpoint with autocomplete
+
+**2. No expense editing**
+- Philosophically correct (immutable ledger) but unfamiliar to users
+- A user who enters `₹9000` instead of `₹900` must delete and re-create
+- Mitigation: Clear UI affordance explaining this: "Expenses are immutable financial records. Delete and re-create to correct."
+
+**3. Tab-per-group requires full page reload between tabs**
+- `?tab=` query param causes a server round-trip between Overview/Expenses/Balances/Settlements
+- Mitigation: Use Bootstrap Tab's JS to switch tabs client-side. Only load initial tab data server-side. Other tabs can be populated via Fetch on first click.
+- V1 simplification: Accept the full page reload. It's simpler and correct.
+
+**4. Settlement flow requires knowing to go to Balances tab**
+- Users expecting a "Pay" button on the Settlement History tab will be confused
+- Mitigation: Add a prominent "Make a Payment →" link on the Settlements tab pointing to Balances tab
+
+**5. Amount in paise is backend-internal**
+- All amounts must be displayed as rupees (paise ÷ 100) in the UI
+- This conversion must happen in EJS templates and JS consistently
+- Missing conversion anywhere = broken UX (showing "90000" instead of "₹900.00")
+
+**6. Role changes not exposed in V1 UI**
+- The backend has `PATCH /groups/:id/members/:userId` for role changes
+- V1 UI could omit this for simplicity (just Add/Remove, not promote/demote)
+- Mitigation: Include a "Change Role" dropdown in members table for owner/admin
+
+### Potential Maintainability Issues
+
+- **`detail.ejs` shell** with 5 `_tab-*.ejs` partials keeps each tab's template manageable. EJS `include()` is the correct pattern here.
+- **`modules/` JS files**: keep each module focused on one feature domain. If `expense-form.js` starts handling settlement logic, it is a signal to split.
+- **Amount conversion (paise ↔ ₹)**: must be a single `formatPaise()` utility function in `app.js`, not copied inline across templates and JS files.
+
+### Potential Scalability Issues
+
+- **Dashboard with many groups**: `GET /groups` returns all user groups. If a user has 100 groups, this could be slow. Pagination needed for V2.
+- **Balance computation on every tab visit**: balance is computed on every GET. With many members and expenses, this could become slow. Consider a caching layer (Redis) for V2.
+
+---
+
+## 19b. Version 1 UX Improvements
+
+The following UX improvements are included in Version 1. They are small in implementation scope but have high interviewer-visibility value:
+
+| Improvement | Location | Implementation |
+|-------------|----------|----------------|
+| **Confirmation dialog before deleting an expense** | Expenses tab | Bootstrap Modal. `data-expense-id` on delete button; JS reads it and confirms before sending Fetch DELETE. Prevents accidental irreversible deletions. |
+| **Disable Settle button during in-flight request** | Suggestions tab | JS sets `button.disabled = true` and replaces text with a spinner before `await fetch(...)`. Re-enables only on error. On success, button is removed (payment recorded). Prevents double submissions and communicates processing state. |
+| **Empty-state components** | Dashboard, Expenses tab, Balances tab, History tab | `partials/empty-state.ejs` with configurable icon, title, message, and optional CTA. Examples: *"No groups yet — create one to get started"*, *"No expenses recorded"*, *"All settled up! No outstanding balances."* |
+| **Role badges (Owner / Admin / Member)** | Overview tab — Members table | Bootstrap `badge` with distinct colours: `bg-primary` (owner), `bg-warning text-dark` (admin), `bg-secondary` (member). Consistently applied wherever roles are displayed. |
+| **Human-readable timestamps with exact timestamp on hover** | Expenses tab, History tab | Display relative time (*"2 days ago"*, *"just now"*) as visible text. Full ISO timestamp in `title` attribute for hover tooltip. Implemented in `app.js` `formatRelativeTime()` utility. No external library required. |
+| **Bootstrap Toast notifications for async operations** | All Fetch operations | `modules/` feature files call `showToast(message, type)` on success and error. Toast auto-dismisses after 4 seconds. Positioned bottom-right using Bootstrap's `toast-container` with `position-fixed bottom-0 end-0`. |
+
+---
+
+## 20. Final Implementation Roadmap
+
+### Milestone 8.1 — Shared Layout (~2 hours)
+
+**Deliverables:**
+- `views/layouts/main.ejs` — Bootstrap CDN (dark default), navbar include, toast container, theme toggle
+- `views/partials/navbar.ejs` — responsive Bootstrap navbar with 🌙/☀ theme toggle
+- `views/partials/toast-container.ejs`
+- `views/partials/flash.ejs` — renders `req.flash()` messages as Bootstrap alerts
+- `views/partials/pagination.ejs`
+- `views/partials/empty-state.ejs`
+- `public/css/app.css` — minimal overrides (~50 lines)
+- `public/js/app.js` — global init: `formatPaise()`, `formatRelativeTime()`, toast wiring
+- `public/js/modules/theme.js` — dark default, `localStorage`, toggle function
+- `middleware/setLocals.js` — `res.locals.currentUser`, `res.locals.isAuthenticated`
+- Error pages: `views/pages/errors/404.ejs`, `500.ejs`
+- Page routes for HTML rendering in `src/routes/pages.routes.js`
+
+**Verification:** Load `/` → redirects correctly; dark theme applied on first load; toast works in console; flash renders.
+
+---
+
+### Milestone 8.2 — Authentication (~1.5 hours)
+
+**Deliverables:**
+- `views/pages/auth/login.ejs` — traditional `<form method="POST">`, flash message rendering
+- `views/pages/auth/register.ejs` — traditional `<form method="POST">`, flash message rendering
+- `GET /auth/login` → render login (redirect to `/dashboard` if already authenticated)
+- `GET /auth/register` → render register
+- Passport `failureRedirect: '/auth/login'` + `failureFlash: true` on login
+- `connect-flash` middleware added to `app.js`
+- Redirect guard: unauthenticated requests to protected pages → `/auth/login`
+- **No `auth.js` created. No Fetch for authentication.**
+
+**Verification:** Register works. Login works. Wrong credentials show flash error. Session persists across pages. Logout destroys session and redirects. Zero JS involved.
+
+---
+
+### Milestone 8.3 — Dashboard (~1.5 hours)
+
+**Deliverables:**
+- `views/pages/dashboard/index.ejs` — group cards grid (`row-cols-1 row-cols-md-3`)
+- `GET /dashboard` → calls `GET /groups` API, renders page with groups array
+- "Create Group" modal — Fetch POST, closes modal, prepends new card, shows toast
+- Empty state when no groups: *"No groups yet — create one to get started."*
+- Role badge on each group card showing current user's role
+
+**Verification:** Groups appear as cards. Create Group modal works. Empty state shows when list is empty. Dark theme looks correct.
+
+---
+
+### Milestone 8.4 — Groups & Members (~2 hours)
+
+**Deliverables:**
+- `views/pages/groups/detail.ejs` — 5-tab shell, reads `?tab=` query param
+- `views/pages/groups/_tab-overview.ejs` — group info + members table
+- Role badges on every member row (Owner/Admin/Member)
+- "Add Member" modal — Fetch POST, row appended, toast (owner/admin only)
+- "Remove Member" — Fetch DELETE with confirmation modal, row removed, toast (owner/admin only)
+- Edit Group Name — Fetch PATCH, DOM updated in place (owner/admin only)
+- `public/js/modules/member-search.js`
+
+**Verification:** All three roles see correct UI. RBAC enforced client-side (hidden) AND server-side (403). Role badges render correctly in both themes.
+
+---
+
+### Milestone 8.5 — Expenses (~2.5 hours)
+
+**Deliverables:**
+- `views/pages/groups/_tab-expenses.ejs` — paginated, server-rendered table
+- "Add Expense" modal — Fetch POST; ₹ input converted to paise before send; table row prepended; toast
+- Delete expense button — shown only if `currentUser.id === expense.paidBy || role ∈ [owner, admin]`
+- Delete confirmation modal before Fetch DELETE; row fades out on success; toast
+- Empty state: *"No expenses recorded yet. Add the first one."*
+- `public/js/modules/expense-form.js`
+
+**Verification:** EQUAL and EXACT split types work. Delete only visible to eligible users. Confirmation modal fires. Amounts display as ₹. Pagination works.
+
+---
+
+### Milestone 8.6 — Balance Engine UI (~2 hours)
+
+**Deliverables:**
+- `views/pages/groups/_tab-balances.ejs` — Net Balance Cards, Σ badge
+- Balance cards: green border for creditors (`netBalance > 0`), red border for debtors (`netBalance < 0`)
+- Σ = ₹0 invariant badge below cards: *"Zero-Sum Invariant ✓"*
+- Empty state: *"All settled up! No outstanding balances."*
+- `views/pages/groups/_tab-suggestions.ejs` — Settlement Suggestions panel
+- Each suggestion row: debtor → creditor, amount, "Record Payment" button (visible only to the debtor)
+- Settlement confirmation modal (pre-filled, read-only)
+- Settle button disabled (`disabled` + spinner) during Fetch; re-enabled on error; removed on success
+- `public/js/modules/settlement.js` — `crypto.randomUUID()` generated once on modal open
+- After success: Fetch GET `/balances`, re-render balance cards in place; show toast
+
+**Verification:** Σ badge shows 0. Only debtors see "Record Payment". Button disables during request. Idempotent replay shows *"Already recorded"* toast. Balance cards update without full reload.
+
+---
+
+### Milestone 8.7 — Settlement History (~1 hour)
+
+**Deliverables:**
+- `views/pages/groups/_tab-history.ejs` — chronological table, server-rendered, paginated
+- Human-readable relative timestamps ("2 days ago"); exact timestamp on hover
+- Empty state: *"No settlements recorded yet. Go to Suggestions to record a payment."* with link to Suggestions tab
+
+**Verification:** Settlements appear after recording. Relative timestamps display. Hover shows exact time. Pagination works.
+
+---
+
+### Milestone 8.8 — Polish & Responsive Design (~1.5 hours)
+
+**Deliverables:**
+- Mobile responsiveness audit across all 5 tabs
+- `modal-fullscreen-sm-down` on all modals for mobile
+- Consistent `formatPaise()` usage across all templates and JS
+- Accessible labels audit — every input has a `<label>`, modals have `aria-labelledby`
+- Dark and light theme verification across all pages
+- Engineering labels visible in UI (per Appendix)
+- `connect-flash` dependency confirmed in `package.json`
+- Final commit + tag: `v1.0-frontend`
+
+**Verification:** Full golden path walkthrough on desktop and mobile. Both themes look professional. All 5 tabs navigate correctly. Engineering decisions are visible.
+
+---
+
+### Effort Summary
+
+| Milestone | Description | Est. Hours |
+|-----------|-------------|-----------|
+| 8.1 | Shared Layout | 2h |
+| 8.2 | Authentication | 1.5h |
+| 8.3 | Dashboard | 1.5h |
+| 8.4 | Groups & Members | 2h |
+| 8.5 | Expenses | 2.5h |
+| 8.6 | Balance Engine UI | 2h |
+| 8.7 | Settlement History | 1h |
+| 8.8 | Polish & Responsive | 1.5h |
+| **Total** | | **~14 hours** |
+
+---
+
+## Appendix: Key Engineering Labels for the UI
+
+These text overlays make the backend engineering decisions visible to an interviewer navigating the UI:
+
+| UI Element | Label |
+|-----------|-------|
+| Expense table header | *"Immutable Ledger — no UPDATE or edit"* |
+| Balance cards section | *"Dynamic Engine — computed on request"* |
+| Settlement suggestions | *"Graph Algorithm: Greedy Two-Pointer O(n log n)"* |
+| Σ badge on balances | *"Zero-Sum Invariant verified ✓"* |
+| Settlement toast (replay) | *"Idempotent replay — no double-count"* |
+| Delete expense | *"Corrects balance retroactively"* |
+| Role badges | *"RBAC: Owner / Admin / Member"* |

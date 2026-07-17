@@ -1,0 +1,20 @@
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h1 class="h3 fw-bold mb-1">My Groups</h1>
+        <p class="text-muted mb-0">Welcome back, <strong><%= currentUser.name %></strong></p>
+    </div>
+    <button class="btn btn-primary" disabled>
+        <i class="bi bi-plus-lg me-1"></i> Create Group
+        <span class="badge bg-secondary ms-1 fw-normal small">Coming in 8.3</span>
+    </button>
+</div>
+
+<%- include('../../partials/empty-state', {
+    icon: 'bi-people',
+    title: 'No groups yet',
+    message: 'Group management is coming in Milestone 8.3.',
+    actionLabel: null,
+    actionUrl: null,
+    actionModalTarget: null,
+    actionModalLabel: null
+}) %>

@@ -1,0 +1,43 @@
+/* Minimal overrides for Expense Settlement Engine */
+
+/* Main content fills viewport height to keep footer pushed down if added later */
+main {
+    min-height: calc(100vh - 120px);
+}
+
+/* Table cell vertical alignment */
+.table td,
+.table th {
+    vertical-align: middle;
+}
+
+/*
+ * Targeted transitions only — never use "transition: all".
+ * "all" forces the browser to consider animating every property on every
+ * frame, including properties that should never animate (e.g. display, height).
+ */
+.btn {
+    transition: background-color 0.2s ease-in-out,
+                border-color 0.2s ease-in-out,
+                box-shadow 0.2s ease-in-out,
+                color 0.2s ease-in-out;
+}
+
+.card {
+    transition: box-shadow 0.2s ease-in-out,
+                border-color 0.2s ease-in-out;
+}
+
+/* Engineering Labels (makes backend decisions visible in the UI for interviewers) */
+.engineering-label {
+    font-size: 0.72rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--bs-secondary-color);
+    margin-top: 0.25rem;
+    letter-spacing: 0.02em;
+}
+
+/* Spacious empty states */
+.empty-state {
+    padding: 3rem 1rem;
+}

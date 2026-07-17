@@ -1,0 +1,77 @@
+<a href="#main-content" class="visually-hidden-focusable">Skip to main content</a>
+
+<div class="row justify-content-center mt-5">
+    <div class="col-sm-10 col-md-7 col-lg-5 col-xl-4">
+
+        <div class="text-center mb-4">
+            <i class="bi bi-receipt-cutoff display-5 text-primary"></i>
+            <h1 class="h3 fw-bold mt-2">Expense Settlement Engine</h1>
+            <p class="text-muted small">A Transaction-Safe Expense Sharing Platform</p>
+        </div>
+
+        <div class="card shadow-sm border-secondary-subtle">
+            <div class="card-body p-4 p-md-5">
+                <h2 class="h4 fw-semibold mb-4 text-center">Create Account</h2>
+
+                <form action="/auth/register" method="POST" id="register-form" novalidate>
+                    <div class="mb-3">
+                        <label for="name" class="form-label">Full Name</label>
+                        <input
+                            type="text"
+                            class="form-control"
+                            id="name"
+                            name="name"
+                            required
+                            autofocus
+                            autocomplete="name"
+                            placeholder="Alice">
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="email" class="form-label">Email address</label>
+                        <input
+                            type="email"
+                            class="form-control"
+                            id="email"
+                            name="email"
+                            required
+                            autocomplete="email"
+                            placeholder="alice@example.com">
+                    </div>
+
+                    <div class="mb-4">
+                        <label for="password" class="form-label">Password</label>
+                        <input
+                            type="password"
+                            class="form-control"
+                            id="password"
+                            name="password"
+                            required
+                            autocomplete="new-password"
+                            placeholder="••••••••"
+                            minlength="8">
+                        <div class="form-text">
+                            <i class="bi bi-info-circle me-1"></i>Minimum 8 characters, at least 1 digit
+                        </div>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary w-100 py-2 fw-semibold" id="register-btn">
+                        Create Account
+                    </button>
+                </form>
+
+                <hr class="my-4">
+
+                <p class="text-center mb-0 text-muted small">
+                    Already have an account?
+                    <a href="/auth/login" class="text-decoration-none fw-semibold">Sign in &rarr;</a>
+                </p>
+            </div>
+        </div>
+
+        <p class="text-center text-muted small mt-4">
+            <i class="bi bi-shield-lock me-1"></i>
+            Session-based authentication via Passport.js
+        </p>
+    </div>
+</div>

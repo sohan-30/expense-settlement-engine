@@ -1,0 +1,9 @@
+<div class="text-center p-5 bg-body-tertiary rounded border border-secondary-subtle empty-state">
+    <h1 class="display-1 fw-bold text-muted">500</h1>
+    <h3 class="h4 mt-3">Internal Server Error</h3>
+    <p class="text-muted">Oops, something went wrong on our end.</p>
+    <% if (locals.errorDetails) { %>
+        <pre class="bg-dark text-light p-3 rounded text-start overflow-auto mt-4"><%= locals.errorDetails %></pre>
+    <% } %>
+    <a href="/" class="btn btn-primary mt-3">← Back to Home</a>
+</div>

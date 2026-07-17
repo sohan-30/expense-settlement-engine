@@ -9,6 +9,11 @@
  * independent of HTTP.
  *
  * Never expose stack traces in production — they reveal implementation details.
+ *
+ * Content Negotiation:
+ * For HTML clients (browser form submissions), auth errors are redirected back
+ * with a flash message rather than returning raw JSON. API clients (Postman)
+ * continue to receive structured JSON.
  */
 export const errorHandler = (err, req, res, next) => {
   // Log the full error internally for debugging and monitoring.
@@ -20,6 +25,21 @@ export const errorHandler = (err, req, res, next) => {
   const status = err.statusCode || err.status || 500;
   const message = err.message || 'Internal Server Error';
 
+  // For browser form submissions: redirect back with a flash message.
+  // Passport sets failWithError:true so failures reach here as 401 errors.
+  if (req.accepts('html') && req.flash) {
+    if (status === 401) {
+      req.flash('error', 'Invalid email or password.');
+      return res.redirect('/auth/login');
+    }
+    if (status === 409 || status === 422 || status === 400) {
+      req.flash('error', message);
+      // Redirect back to the page that submitted the form
+      return res.redirect('back');
+    }
+  }
+
+  // API clients receive structured JSON (Postman, mobile, etc.)
   const response = {
     error: {
       message,
@@ -30,3 +50,4 @@ export const errorHandler = (err, req, res, next) => {
 
   res.status(status).json(response);
 };
+
