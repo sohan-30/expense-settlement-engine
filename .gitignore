@@ -1,16 +1,22 @@
+# ─── Runtime ─────────────────────────────────────────────────────────────────
 node_modules/
 .env
+.env.*
+!.env.example
+
+# ─── Logs ─────────────────────────────────────────────────────────────────────
+logs/
 *.log
+npm-debug.log*
+yarn-error.log*
+
+# ─── OS / Editor ──────────────────────────────────────────────────────────────
 .DS_Store
+.idea/
+.vscode/
 
-migrations/001_create_users.sql
-migrations/002_create_groups.sql
-migrations/003_create_memberships.sql
-migrations/004_create_expenses.sql
-migrations/005_create_expense_splits.sql
-migrations/006_create_settlements.sql
-migrations/007_create_idempotency_keys.sql
-migrations/008_add_foreign_keys.sql
-migrations/009_add_indexes.sql
+# ─── Test artifacts ───────────────────────────────────────────────────────────
+coverage/
 
+# ─── Private docs (interview notes, personal drafts) ─────────────────────────
 docs/interview_notes/

@@ -42,8 +42,9 @@ app.use(helmet({
   }
 }));
 
-// Logging middleware
-app.use(morgan('dev'));
+// Logging middleware — 'combined' in production (structured for log aggregators),
+// 'dev' in development (colorized, concise).
+app.use(morgan(config.env === 'production' ? 'combined' : 'dev'));
 
 // Body parsing middleware
 app.use(express.json());
