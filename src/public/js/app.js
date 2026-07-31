@@ -73,3 +73,30 @@ function showToast(message, type = 'success') {
         toastEl.remove();
     });
 }
+
+/**
+ * Initialize relative timestamps globally.
+ * Any element with class="relative-time" and data-timestamp="<ISO string>"
+ * will have its text content replaced with a human-readable relative string.
+ * The title attribute (set server-side) preserves the exact timestamp on hover.
+ */
+document.addEventListener('DOMContentLoaded', () => {
+    // Relative timestamp formatting
+    document.querySelectorAll('.relative-time[data-timestamp]').forEach((el) => {
+        el.textContent = formatRelativeTime(el.dataset.timestamp);
+    });
+
+    // Pending toast: shown after a page reload triggered by an AJAX action
+    // (expense add, payment record, member add).
+    // The action stores { message, type } in sessionStorage before reloading;
+    // we consume it exactly once here so it doesn't linger across navigations.
+    const pendingToastRaw = sessionStorage.getItem('pendingToast');
+    if (pendingToastRaw) {
+        sessionStorage.removeItem('pendingToast'); // clear immediately — show once only
+        try {
+            const { message, type } = JSON.parse(pendingToastRaw);
+            if (message) showToast(message, type || 'success');
+        } catch (_) { /* malformed JSON — ignore */ }
+    }
+});
+

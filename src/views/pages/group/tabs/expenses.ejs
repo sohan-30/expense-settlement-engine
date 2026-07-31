@@ -1,0 +1,391 @@
+<%#
+  Expenses Tab
+  Props: group, members, currentMember, expenses, pagination
+
+  RBAC Rules enforced in UI:
+   - Add Expense button: visible to all members
+   - Delete button: visible if currentUser === expense.paid_by OR role ∈ [owner, admin]
+   - Expenses are immutable — no edit button ever shown
+
+  Amount convention: stored in paise, displayed as ₹ via EJS helper
+  formatPaiseTpl(paise) is defined below and mirrors the JS formatPaise() in app.js.
+%>
+
+<%
+// EJS-side paise formatter — mirrors formatPaise() in app.js
+// Used here to avoid passing a function from the controller.
+function formatPaiseTpl(paise) {
+    if (paise == null) return '₹0.00';
+    return new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        minimumFractionDigits: 2,
+    }).format(paise / 100);
+}
+
+const isOwnerOrAdmin = currentMember && (currentMember.role === 'owner' || currentMember.role === 'admin');
+// Note: paidByName is resolved from expense.paid_by_name (JOIN users in SQL)
+// so it is correct even for members who have since been removed from the group.
+%>
+
+<%# ─── Tab Header ─────────────────────────────────────────────────────────────── %>
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <h2 class="h5 fw-semibold mb-0">
+            Expense Ledger
+            <% if (pagination) { %>
+                <span class="badge bg-secondary ms-1 fw-normal"><%= pagination.total %></span>
+            <% } %>
+        </h2>
+        <p class="text-muted small mb-0 mt-1">
+            <i class="bi bi-lock-fill me-1"></i>
+            Expenses are immutable financial records.
+            <span class="d-none d-sm-inline">Delete and re-create to correct.</span>
+        </p>
+    </div>
+    <button class="btn btn-sm btn-primary"
+            id="add-expense-btn"
+            data-bs-toggle="modal"
+            data-bs-target="#addExpenseModal">
+        <i class="bi bi-plus-lg me-1"></i>Add Expense
+    </button>
+</div>
+
+<%# ─── Expense Table ─────────────────────────────────────────────────────────── %>
+<% if (!expenses || expenses.length === 0) { %>
+    <%- include('../../../partials/empty-state', {
+        icon:        'bi-receipt',
+        title:       'No expenses recorded yet.',
+        message:     'Record the first expense to start tracking shared costs.',
+        actionLabel: null,
+        actionUrl:   null,
+    }) %>
+<% } else { %>
+
+<%# ─── Client-side Search ────────────────────────────────────────────────────── %>
+<div class="mb-3">
+    <div class="input-group input-group-sm" style="max-width: 320px;">
+        <span class="input-group-text"><i class="bi bi-search"></i></span>
+        <input type="search"
+               class="form-control"
+               id="expense-search"
+               placeholder="Search by description…"
+               aria-label="Search expenses by description"
+               autocomplete="off">
+    </div>
+    <p id="expense-search-no-results" class="text-muted small mt-2 d-none">No expenses match your search.</p>
+</div>
+
+<div class="table-responsive">
+    <table class="table table-hover align-middle mb-0" id="expenses-table">
+        <thead class="table-active">
+            <tr>
+                <th scope="col">Description</th>
+                <th scope="col">Paid By</th>
+                <th scope="col">Amount</th>
+                <th scope="col" class="d-none d-md-table-cell">Split</th>
+                <th scope="col" class="d-none d-md-table-cell">Date</th>
+                <th scope="col" class="text-end">Actions</th>
+            </tr>
+        </thead>
+        <tbody id="expenses-tbody">
+            <% for (const expense of expenses) { %>
+                <%
+                const canDelete = isOwnerOrAdmin || Number(expense.paid_by) === Number(currentUser.id);
+                const splitBadge = expense.split_type === 'EQUAL'
+                    ? 'text-bg-info'
+                    : 'text-bg-warning';
+                // paid_by_name comes from JOIN with users table — correct even
+                // for members who have since been removed from the group.
+                const paidByName = expense.paid_by_name || `User #${expense.paid_by}`;
+                const isMe = Number(expense.paid_by) === Number(currentUser.id);
+                const createdAtISO = expense.created_at instanceof Date
+                    ? expense.created_at.toISOString()
+                    : expense.created_at;
+                const splitsJson = JSON.stringify(expense.splits || []);
+                %>
+                <tr id="expense-row-<%= expense.id %>"
+                    class="expense-detail-trigger"
+                    style="cursor: pointer;"
+                    data-expense-id="<%= expense.id %>"
+                    data-expense-desc="<%= expense.description %>"
+                    data-expense-amount="<%= formatPaiseTpl(expense.amount_paise) %>"
+                    data-expense-paid-by="<%= paidByName %>"
+                    data-expense-is-me="<%= isMe %>"
+                    data-expense-split-type="<%= expense.split_type %>"
+                    data-expense-created-at="<%= createdAtISO %>"
+                    data-expense-splits="<%= splitsJson %>">
+                    <td>
+                        <span class="fw-medium"><%= expense.description %></span>
+                    </td>
+                    <td>
+                        <%= paidByName %>
+                        <% if (isMe) { %>
+                            <span class="badge bg-body-secondary text-muted border ms-1 fw-normal small">You</span>
+                        <% } %>
+                    </td>
+                    <td class="fw-semibold">
+                        <%= formatPaiseTpl(expense.amount_paise) %>
+                    </td>
+                    <td class="d-none d-md-table-cell">
+                        <span class="badge <%= splitBadge %> fw-normal">
+                            <%= expense.split_type %>
+                        </span>
+                    </td>
+                    <td class="d-none d-md-table-cell text-muted small">
+                        <span class="relative-time"
+                              data-timestamp="<%= createdAtISO %>"
+                              title="<%= createdAtISO %>">
+                            <%= expense.created_at instanceof Date
+                                ? expense.created_at.toLocaleDateString()
+                                : new Date(expense.created_at).toLocaleDateString() %>
+                        </span>
+                    </td>
+                    <td class="text-end">
+                        <% if (canDelete) { %>
+                            <button class="btn btn-sm btn-outline-danger delete-expense-btn"
+                                    data-expense-id="<%= expense.id %>"
+                                    data-expense-desc="<%= expense.description %>"
+                                    data-expense-amount="<%= formatPaiseTpl(expense.amount_paise) %>"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#deleteExpenseModal"
+                                    aria-label="Delete expense <%= expense.description %>">
+                                <i class="bi bi-trash3"></i>
+                            </button>
+                        <% } else { %>
+                            <span class="text-muted small">—</span>
+                        <% } %>
+                    </td>
+                </tr>
+            <% } %>
+        </tbody>
+    </table>
+</div>
+
+<%# ─── Pagination ─────────────────────────────────────────────────────────────── %>
+<% if (pagination && pagination.totalPages > 1) { %>
+    <div class="d-flex justify-content-between align-items-center mt-3">
+        <p class="text-muted small mb-0">
+            Showing <%= ((pagination.page - 1) * pagination.limit) + 1 %>–<%= Math.min(pagination.page * pagination.limit, pagination.total) %> of <%= pagination.total %> expenses
+        </p>
+        <%- include('../../../partials/pagination', {
+            currentPage: pagination.page,
+            totalPages:  pagination.totalPages,
+            baseUrl:     `/groups/${group.id}`,
+            extraParams: '&tab=expenses',
+        }) %>
+    </div>
+<% } %>
+<% } %>
+
+<%# ─── Expense Details Modal (Read-Only) ─────────────────────────────────────── %>
+<div class="modal fade" id="expenseDetailsModal" tabindex="-1"
+     aria-labelledby="expenseDetailsModalLabel" aria-modal="true" role="dialog">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-fullscreen-sm-down">
+        <div class="modal-content">
+            <div class="modal-header border-secondary-subtle">
+                <h3 class="modal-title h5" id="expenseDetailsModalLabel">
+                    <i class="bi bi-receipt me-2"></i>Expense Details
+                </h3>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <%# Read-only badge — reinforces immutability to the user %>
+                <div class="alert alert-secondary py-2 small mb-4" role="note">
+                    <i class="bi bi-lock-fill me-1"></i>
+                    <strong>Immutable Ledger Entry</strong> — this record cannot be edited. Delete and re-create to correct.
+                </div>
+
+                <div class="row g-3 mb-3">
+                    <div class="col-12">
+                        <p class="text-muted small mb-1">Description</p>
+                        <p class="fw-semibold fs-5 mb-0" id="detail-description">—</p>
+                    </div>
+                </div>
+                <div class="row g-3 mb-3">
+                    <div class="col-6 col-md-4">
+                        <p class="text-muted small mb-1">Amount</p>
+                        <p class="fw-bold fs-5 mb-0 text-success" id="detail-amount">—</p>
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <p class="text-muted small mb-1">Paid By</p>
+                        <p class="fw-semibold mb-0" id="detail-paid-by">—</p>
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <p class="text-muted small mb-1">Split Type</p>
+                        <p class="mb-0" id="detail-split-type-badge">—</p>
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <p class="text-muted small mb-1">Date</p>
+                        <p class="text-muted small mb-0" id="detail-date">—</p>
+                    </div>
+                </div>
+
+                <hr class="border-secondary-subtle">
+
+                <p class="fw-semibold mb-2">Participants <span id="detail-split-label" class="badge bg-secondary ms-1 fw-normal small"></span></p>
+                <div id="detail-splits-list" class="d-flex flex-column gap-2">
+                    <%# Populated dynamically by expense.js %>
+                </div>
+            </div>
+            <div class="modal-footer border-secondary-subtle">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<%# ─── Add Expense Modal ─────────────────────────────────────────────────────── %>
+<div class="modal fade" id="addExpenseModal" tabindex="-1"
+     aria-labelledby="addExpenseModalLabel" aria-modal="true" role="dialog">
+    <div class="modal-dialog modal-dialog-centered modal-lg modal-fullscreen-sm-down">
+        <div class="modal-content">
+            <div class="modal-header border-secondary-subtle">
+                <h3 class="modal-title h5" id="addExpenseModalLabel">
+                    <i class="bi bi-receipt me-2"></i>Add Expense
+                </h3>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div id="add-expense-error" class="alert alert-danger d-none" role="alert"></div>
+
+                <%# Description %>
+                <div class="mb-3">
+                    <label for="expense-description" class="form-label fw-semibold">Description</label>
+                    <input type="text"
+                           class="form-control"
+                           id="expense-description"
+                           placeholder="e.g. Dinner, Taxi, Groceries"
+                           maxlength="255"
+                           required>
+                </div>
+
+                <div class="row g-3 mb-3">
+                    <%# Amount in Rupees %>
+                    <div class="col-md-6">
+                        <label for="expense-amount" class="form-label fw-semibold">Amount (₹)</label>
+                        <div class="input-group">
+                            <span class="input-group-text">₹</span>
+                            <input type="number"
+                                   class="form-control"
+                                   id="expense-amount"
+                                   placeholder="0.00"
+                                   min="0.01"
+                                   step="0.01"
+                                   required>
+                        </div>
+                        <div class="form-text">Enter amount in Rupees — converted to paise automatically.</div>
+                    </div>
+
+                    <%# Split Type %>
+                    <div class="col-md-6">
+                        <label for="expense-split-type" class="form-label fw-semibold">Split Type</label>
+                        <select class="form-select" id="expense-split-type">
+                            <option value="EQUAL" selected>Equal — divide evenly</option>
+                            <option value="EXACT">Exact — custom shares per person</option>
+                        </select>
+                    </div>
+                </div>
+
+                <%# Paid By %>
+                <div class="mb-3">
+                    <label for="expense-paid-by" class="form-label fw-semibold">Paid By</label>
+                    <select class="form-select" id="expense-paid-by">
+                        <% for (const m of members) { %>
+                            <option value="<%= m.user_id %>"
+                                    <%= Number(m.user_id) === Number(currentUser.id) ? 'selected' : '' %>>
+                                <%= m.name %><%= Number(m.user_id) === Number(currentUser.id) ? ' (You)' : '' %>
+                            </option>
+                        <% } %>
+                    </select>
+                </div>
+
+                <%# Participants %>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold">Participants</label>
+                    <%# Subtext changes based on split type — toggled by JS %>
+                    <div class="form-text mb-2" id="participants-hint">
+                        Select who shares this expense. For EXACT splits, enter each person's share in ₹.
+                    </div>
+                    <div id="participants-list" class="d-flex flex-column gap-2">
+                        <% for (const m of members) { %>
+                            <div class="d-flex align-items-center gap-2 participant-row"
+                                 data-user-id="<%= m.user_id %>">
+                                <%# Checkbox — shown for EQUAL, hidden for EXACT %>
+                                <input type="checkbox"
+                                       class="form-check-input participant-checkbox"
+                                       id="participant-<%= m.user_id %>"
+                                       value="<%= m.user_id %>"
+                                       checked>
+                                <label class="form-check-label flex-grow-1"
+                                       for="participant-<%= m.user_id %>">
+                                    <%= m.name %>
+                                    <% if (Number(m.user_id) === Number(currentUser.id)) { %>
+                                        <span class="text-muted small">(You)</span>
+                                    <% } %>
+                                </label>
+                                <%# Exact share input — shown only for EXACT split %>
+                                <div class="exact-share-input d-none" style="width: 130px;">
+                                    <div class="input-group input-group-sm">
+                                        <span class="input-group-text">₹</span>
+                                        <input type="number"
+                                               class="form-control participant-share"
+                                               data-user-id="<%= m.user_id %>"
+                                               placeholder="0.00"
+                                               min="0"
+                                               step="0.01">
+                                    </div>
+                                </div>
+                            </div>
+                        <% } %>
+                    </div>
+                </div>
+
+                <%# EXACT split sum indicator %>
+                <div id="exact-split-summary" class="alert alert-secondary d-none small" role="status">
+                    Total allocated: <strong id="exact-allocated">₹0.00</strong>
+                    <span id="exact-diff-msg" class="ms-2"></span>
+                </div>
+            </div>
+            <div class="modal-footer border-secondary-subtle">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-primary" id="add-expense-submit">
+                    <span id="add-expense-spinner" class="spinner-border spinner-border-sm me-1 d-none" aria-hidden="true"></span>
+                    Add Expense
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<%# ─── Delete Expense Confirmation Modal ──────────────────────────────────────── %>
+<div class="modal fade" id="deleteExpenseModal" tabindex="-1"
+     aria-labelledby="deleteExpenseModalLabel" aria-modal="true" role="dialog">
+    <div class="modal-dialog modal-dialog-centered modal-sm modal-fullscreen-sm-down">
+        <div class="modal-content">
+            <div class="modal-header border-secondary-subtle">
+                <h3 class="modal-title h5" id="deleteExpenseModalLabel">
+                    <i class="bi bi-exclamation-triangle text-warning me-2"></i>Delete Expense
+                </h3>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-1">Delete <strong id="delete-expense-desc"></strong>?</p>
+                <p class="text-muted small mb-0">
+                    Amount: <span id="delete-expense-amount" class="fw-semibold"></span>
+                </p>
+                <p class="text-muted small mt-2 mb-0">
+                    <i class="bi bi-info-circle me-1"></i>
+                    This will reverse the expense's effect on balances. This cannot be undone.
+                </p>
+            </div>
+            <div class="modal-footer border-secondary-subtle">
+                <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-danger btn-sm" id="delete-expense-confirm">
+                    <span id="delete-expense-spinner" class="spinner-border spinner-border-sm me-1 d-none" aria-hidden="true"></span>
+                    Delete
+                </button>
+            </div>
+        </div>
+    </div>
+</div>

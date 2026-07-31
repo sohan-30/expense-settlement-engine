@@ -13,6 +13,7 @@ import { getClient } from '../config/database.js';
 import * as groupRepository from '../repositories/group.repository.js';
 import * as membershipRepository from '../repositories/membership.repository.js';
 import * as userRepository from '../repositories/user.repository.js';
+import * as balanceService from './balance.service.js';
 import { ROLES } from '../constants/roles.js';
 import {
   NotFoundError,
@@ -189,7 +190,30 @@ export const removeMember = async (requesterId, groupId, targetUserId) => {
     throw new ForbiddenError('The group owner cannot be removed.');
   }
 
-  // [FUTURE] await balanceService.assertZeroBalance(groupId, targetUserId);
+  // Balance guard (Option C): a member with an outstanding balance cannot be
+  // removed. Once kicked out they lose group access and have no way to settle.
+  // Rule: netBalance must be exactly 0 before removal is permitted.
+  const balances = await balanceService.computeBalances(groupId);
+  const memberBalance = balances.find(b => Number(b.userId) === Number(targetUserId));
+
+  if (memberBalance && memberBalance.netBalance !== 0) {
+    const targetUser = await userRepository.findUserById(targetUserId);
+    const absAmount = Math.abs(memberBalance.netBalance);
+    const formatted = new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: 'INR',
+      minimumFractionDigits: 2,
+    }).format(absAmount / 100);
+
+    const direction = memberBalance.netBalance > 0
+      ? `is owed ${formatted} by the group`
+      : `owes the group ${formatted}`;
+
+    throw new ConflictError(
+      `Cannot remove ${targetUser.name}: they ${direction}. ` +
+      'All balances must be settled before a member can be removed.'
+    );
+  }
 
   await membershipRepository.deleteMembership(groupId, targetUserId);
   return { message: 'Member removed.' };

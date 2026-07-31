@@ -1,21 +1,26 @@
 <% if (totalPages > 1) { %>
-<nav aria-label="Page navigation">
-    <ul class="pagination">
+<%
+// extraParams: optional string like '&tab=expenses' to append after ?page=N
+const _extra = (typeof extraParams !== 'undefined' && extraParams) ? extraParams : '';
+%>
+<nav aria-label="Page navigation" class="mt-3">
+    <ul class="pagination pagination-sm justify-content-center">
         <li class="page-item <%= currentPage === 1 ? 'disabled' : '' %>">
-            <a class="page-link" href="<%= baseUrl %>?page=<%= currentPage - 1 %>" aria-label="Previous">
+            <a class="page-link" href="<%= baseUrl %>?page=<%= currentPage - 1 %><%= _extra %>" aria-label="Previous">
                 <span aria-hidden="true">&laquo;</span>
             </a>
         </li>
         <% for(let i = 1; i <= totalPages; i++) { %>
             <li class="page-item <%= currentPage === i ? 'active' : '' %>">
-                <a class="page-link" href="<%= baseUrl %>?page=<%= i %>"><%= i %></a>
+                <a class="page-link" href="<%= baseUrl %>?page=<%= i %><%= _extra %>"><%= i %></a>
             </li>
         <% } %>
         <li class="page-item <%= currentPage === totalPages ? 'disabled' : '' %>">
-            <a class="page-link" href="<%= baseUrl %>?page=<%= currentPage + 1 %>" aria-label="Next">
+            <a class="page-link" href="<%= baseUrl %>?page=<%= currentPage + 1 %><%= _extra %>" aria-label="Next">
                 <span aria-hidden="true">&raquo;</span>
             </a>
         </li>
     </ul>
 </nav>
 <% } %>
+

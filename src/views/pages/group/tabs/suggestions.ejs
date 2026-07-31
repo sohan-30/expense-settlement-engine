@@ -1,0 +1,207 @@
+<%#
+  Settlement Suggestions Tab
+  Props: group, members, currentMember, balances, suggestions
+
+  Suggestion shape: { fromUserId, fromName, toUserId, toName, amountPaise }
+
+  RBAC rule: "Record Payment" button is ONLY visible to the debtor (the person
+  who needs to pay). Owners/admins cannot record payments on behalf of others.
+
+  Idempotency: crypto.randomUUID() generated once per modal open in settlement.js.
+  The UUID is sent as X-Idempotency-Key header.
+  201 = new settlement.  200 = idempotent replay (already recorded).
+%>
+
+<%
+function formatPaiseTpl(paise) {
+    if (paise == null) return '₹0.00';
+    return new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        minimumFractionDigits: 2,
+    }).format(paise / 100);
+}
+
+const currentUserId = Number(currentUser.id);
+const hasSuggestions = suggestions && suggestions.length > 0;
+%>
+
+<%# ─── Tab Header ─────────────────────────────────────────────────────────────── %>
+<div class="d-flex justify-content-between align-items-start mb-3">
+    <div>
+        <h2 class="h5 fw-semibold mb-0">Settlement Suggestions</h2>
+        <p class="text-muted small mb-0 mt-1">
+            <i class="bi bi-diagram-3 me-1"></i>
+            <span class="d-none d-sm-inline"><em>Graph Algorithm: Greedy Two-Pointer O(n log n)</em>
+            — minimum transfers to clear all debts</span>
+            <span class="d-sm-none"><em>Greedy Algorithm</em> — min. transfers</span>
+        </p>
+    </div>
+    <a href="/groups/<%= group.id %>?tab=balances" class="btn btn-sm btn-outline-secondary">
+        <i class="bi bi-graph-up me-1"></i>View Balances
+    </a>
+</div>
+
+<%# ─── All Settled Empty State ───────────────────────────────────────────────── %>
+<% if (!hasSuggestions) { %>
+    <div class="text-center py-5">
+        <i class="bi bi-check2-all text-success" style="font-size: 3rem;"></i>
+        <h3 class="h5 mt-3 fw-semibold">All settled up!</h3>
+        <p class="text-muted">No transfers needed. All balances are zero.</p>
+        <a href="/groups/<%= group.id %>?tab=history" class="btn btn-sm btn-outline-secondary mt-1">
+            <i class="bi bi-clock-history me-1"></i>View Settlement History
+        </a>
+    </div>
+<% } else { %>
+
+<%# ─── My Balance Callout (for the current user) ─────────────────────────────── %>
+<%
+const myBalance = (balances || []).find(b => Number(b.userId) === currentUserId);
+const iAmDebtor = myBalance && myBalance.netBalance < 0;
+const iAmCreditor = myBalance && myBalance.netBalance > 0;
+%>
+<% if (iAmDebtor) { %>
+    <div class="alert alert-warning border d-flex align-items-center gap-2 mb-3 py-2" role="alert">
+        <i class="bi bi-exclamation-triangle-fill"></i>
+        <div class="small">
+            <strong>Your balance:</strong> You owe <strong><%= formatPaiseTpl(Math.abs(myBalance.netBalance)) %></strong>.
+            Use the <strong>Record Payment</strong> buttons below to settle your debts.
+        </div>
+    </div>
+<% } else if (iAmCreditor) { %>
+    <div class="alert alert-success border d-flex align-items-center gap-2 mb-3 py-2" role="alert">
+        <i class="bi bi-check-circle-fill"></i>
+        <div class="small">
+            <strong>Your balance:</strong> You are owed <strong><%= formatPaiseTpl(myBalance.netBalance) %></strong>.
+            Others will record payments to you.
+        </div>
+    </div>
+<% } %>
+
+<%# ─── Suggestions Table ──────────────────────────────────────────────────────── %>
+<div class="card">
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0" id="suggestions-table">
+                <thead class="table-active">
+                    <tr>
+                        <th scope="col">From</th>
+                        <th scope="col">To</th>
+                        <th scope="col">Amount</th>
+                        <th scope="col" class="text-end">Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <% for (const s of suggestions) { %>
+                        <%
+                        const iAmThePayer = Number(s.fromUserId) === currentUserId;
+                        %>
+                        <tr id="suggestion-row-<%= s.fromUserId %>-<%= s.toUserId %>">
+                            <td>
+                                <span class="fw-medium"><%= s.fromName %></span>
+                                <% if (Number(s.fromUserId) === currentUserId) { %>
+                                    <span class="badge bg-body-secondary text-muted border ms-1 fw-normal small">You</span>
+                                <% } %>
+                            </td>
+                            <td>
+                                <i class="bi bi-arrow-right text-muted me-1"></i>
+                                <span class="fw-medium"><%= s.toName %></span>
+                                <% if (Number(s.toUserId) === currentUserId) { %>
+                                    <span class="badge bg-body-secondary text-muted border ms-1 fw-normal small">You</span>
+                                <% } %>
+                            </td>
+                            <td class="fw-semibold text-danger">
+                                <%= formatPaiseTpl(s.amountPaise) %>
+                            </td>
+                            <td class="text-end">
+                                <% if (iAmThePayer) { %>
+                                    <button class="btn btn-sm btn-success record-payment-btn"
+                                            data-from-user-id="<%= s.fromUserId %>"
+                                            data-to-user-id="<%= s.toUserId %>"
+                                            data-to-name="<%= s.toName %>"
+                                            data-amount-paise="<%= s.amountPaise %>"
+                                            data-amount-fmt="<%= formatPaiseTpl(s.amountPaise) %>"
+                                            data-bs-toggle="modal"
+                                            data-bs-target="#recordPaymentModal"
+                                            aria-label="Record payment of <%= formatPaiseTpl(s.amountPaise) %> to <%= s.toName %>">
+                                        <i class="bi bi-send-check me-1"></i>Record Payment
+                                    </button>
+                                <% } else { %>
+                                    <span class="text-muted small">Waiting for <%= s.fromName %></span>
+                                <% } %>
+                            </td>
+                        </tr>
+                    <% } %>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<%# ─── Idempotency notice (collapsed — developer info) ──────────────────────── %>
+<div class="mt-3 text-end">
+    <button class="btn btn-link btn-sm text-muted p-0 text-decoration-none"
+            type="button"
+            data-bs-toggle="collapse"
+            data-bs-target="#idempotencyInfo"
+            aria-expanded="false"
+            aria-controls="idempotencyInfo">
+        <i class="bi bi-info-circle me-1"></i><span class="small">How payments work</span>
+    </button>
+    <div class="collapse text-start mt-2" id="idempotencyInfo">
+        <div class="alert alert-secondary border small py-2 mb-0">
+            <i class="bi bi-arrow-repeat text-primary me-1"></i>
+            <strong>Idempotency ✓</strong>
+            &nbsp;&middot;&nbsp;
+            Each payment generates a <code>UUID v4</code> key (<code>X-Idempotency-Key</code>).
+            Replaying the same request returns <strong>200</strong>, not 201 — recorded only once.
+        </div>
+    </div>
+</div>
+
+<% } %>
+
+<%# ─── Record Payment Confirmation Modal ─────────────────────────────────────── %>
+<div class="modal fade" id="recordPaymentModal" tabindex="-1"
+     aria-labelledby="recordPaymentModalLabel" aria-modal="true" role="dialog">
+    <div class="modal-dialog modal-dialog-centered modal-fullscreen-sm-down">
+        <div class="modal-content">
+            <div class="modal-header border-secondary-subtle">
+                <h3 class="modal-title h5" id="recordPaymentModalLabel">
+                    <i class="bi bi-send-check me-2"></i>Confirm Payment
+                </h3>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="text-muted small mb-3">
+                    You are about to record a payment. This is <strong>idempotent</strong> — submitting
+                    twice will not double-count the payment.
+                </p>
+
+                <div class="card bg-body-secondary border-0 rounded-3 p-3 mb-3 text-center">
+                    <p class="text-muted small mb-1">You are paying</p>
+                    <p class="fs-3 fw-bold mb-1" id="modal-payment-amount">₹0.00</p>
+                    <p class="text-muted small mb-0">
+                        <i class="bi bi-arrow-right me-1"></i>to <strong id="modal-payment-to"></strong>
+                    </p>
+                </div>
+
+                <div id="record-payment-error" class="alert alert-danger d-none" role="alert"></div>
+
+                <%# Hidden fields — populated by JS when modal opens %>
+                <input type="hidden" id="modal-to-user-id" value="">
+                <input type="hidden" id="modal-amount-paise" value="">
+                <input type="hidden" id="modal-suggestion-row-id" value="">
+            </div>
+            <div class="modal-footer border-secondary-subtle">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-success" id="record-payment-confirm">
+                    <span id="record-payment-spinner"
+                          class="spinner-border spinner-border-sm me-1 d-none"
+                          aria-hidden="true"></span>
+                    Record Payment
+                </button>
+            </div>
+        </div>
+    </div>
+</div>

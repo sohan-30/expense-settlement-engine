@@ -198,6 +198,15 @@ export const getExpenseSplits = async (groupId, expenseId) => {
 };
 
 /**
+ * Batch-fetch splits for a list of expense IDs.
+ * Returns a Map<expenseId, splits[]> — used by the page-service to attach
+ * split data to the expense list without N+1 queries.
+ */
+export const getSplitsForExpenses = async (expenseIds) => {
+  return expenseRepository.findSplitsByExpenseIds(expenseIds);
+};
+
+/**
  * Delete an expense and cascade-remove its splits.
  *
  * Authorization rules (service-enforced, middleware only does coarse gate):
@@ -222,7 +231,22 @@ export const deleteExpense = async (requesterId, callerRole, groupId, expenseId)
     throw new ForbiddenError('You can only delete expenses you paid for.');
   }
 
-  // [FUTURE] await balanceService.assertZeroNetFromExpense(expenseId);
+  // Settlement-aware guard: protect ledger consistency.
+  //
+  // Once any settlement has been recorded in this group that involves a
+  // participant of this expense (payer or split-member), deleting the expense
+  // would corrupt the balance history — balances, suggestions, and history
+  // would all become inconsistent with the recorded payments.
+  //
+  // Rule: expense can only be deleted if no settlement in this group
+  // references any participant affected by this expense.
+  const settlementLocked = await expenseRepository.hasSettlementsForExpense(expenseId, groupId);
+  if (settlementLocked) {
+    throw new ConflictError(
+      'This expense cannot be deleted because settlements have already been recorded in this group involving its participants. ' +
+      'Deleting it would corrupt the balance history.'
+    );
+  }
 
   await expenseRepository.deleteExpense(expenseId, groupId);
   return { message: 'Expense deleted.' };

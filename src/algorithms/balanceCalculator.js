@@ -27,6 +27,10 @@ export const computeBalances = (ledgerRows) => {
   return ledgerRows.map(row => ({
     userId:     row.userId,
     name:       row.name,
-    netBalance: row.totalPaid - row.totalShare + row.totalReceived - row.totalSent,
+    // When I pay for an expense (totalPaid) or send a settlement (totalSent),
+    // the group owes me more money (my netBalance increases).
+    // When I consume a share (totalShare) or receive a settlement (totalReceived),
+    // the group owes me less / I owe the group more (my netBalance decreases).
+    netBalance: row.totalPaid - row.totalShare + row.totalSent - row.totalReceived,
   }));
 };

@@ -14,6 +14,16 @@
                 <h2 class="h4 fw-semibold mb-4 text-center">Create Account</h2>
 
                 <form action="/auth/register" method="POST" id="register-form" novalidate>
+                    <%# ─── Auth Errors (Local) ──────────────────────────────────── %>
+                    <% if (locals.error && locals.error.length > 0) { %>
+                        <% for (const msg of locals.error) { %>
+                            <div class="alert alert-danger alert-dismissible fade show shadow-sm py-2" role="alert">
+                                <i class="bi bi-exclamation-circle me-1"></i><%= msg %>
+                                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                            </div>
+                        <% } %>
+                    <% } %>
+
                     <div class="mb-3">
                         <label for="name" class="form-label">Full Name</label>
                         <input

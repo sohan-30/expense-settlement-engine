@@ -29,7 +29,18 @@ const __dirname = path.dirname(__filename);
 const app = express();
 
 // Security middleware
-app.use(helmet());
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "https://cdn.jsdelivr.net"],
+      styleSrc: ["'self'", "https://cdn.jsdelivr.net", "'unsafe-inline'"],
+      fontSrc: ["'self'", "https://cdn.jsdelivr.net"],
+      imgSrc: ["'self'", "data:"],
+      connectSrc: ["'self'", "https://cdn.jsdelivr.net"]
+    }
+  }
+}));
 
 // Logging middleware
 app.use(morgan('dev'));
@@ -73,13 +84,13 @@ app.set('layout', 'layouts/main');
 // Static files
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Route registration
+// Route registration — Pages (HTML) first, then JSON APIs
+app.use('/', pagesRoutes);
 app.use('/auth', authRoutes);
 app.use('/groups', groupRoutes);
 app.use('/groups/:groupId/expenses', expenseRoutes);
 app.use('/groups/:groupId/settlements', settlementRoutes);
 app.use('/groups/:groupId', balanceRoutes);
-app.use('/', pagesRoutes);
 
 app.get('/health', async (req, res) => {
   let dbStatus = 'DISCONNECTED';

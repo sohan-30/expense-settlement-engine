@@ -1,20 +1,82 @@
+<%# ─── Page Header ────────────────────────────────────────────────────────────── %>
 <div class="d-flex justify-content-between align-items-center mb-4">
     <div>
         <h1 class="h3 fw-bold mb-1">My Groups</h1>
-        <p class="text-muted mb-0">Welcome back, <strong><%= currentUser.name %></strong></p>
+        <p class="text-muted mb-0 small" id="group-count-text">
+            Welcome back, <strong><%= currentUser.name %></strong>
+            &mdash; <span id="group-count"><%= groups.length %></span> group<span id="group-count-plural"><%= groups.length === 1 ? '' : 's' %></span>
+        </p>
     </div>
-    <button class="btn btn-primary" disabled>
+    <button class="btn btn-primary"
+            id="create-group-btn"
+            data-bs-toggle="modal"
+            data-bs-target="#createGroupModal"
+            aria-label="Create a new group">
         <i class="bi bi-plus-lg me-1"></i> Create Group
-        <span class="badge bg-secondary ms-1 fw-normal small">Coming in 8.3</span>
     </button>
 </div>
 
-<%- include('../../partials/empty-state', {
-    icon: 'bi-people',
-    title: 'No groups yet',
-    message: 'Group management is coming in Milestone 8.3.',
-    actionLabel: null,
-    actionUrl: null,
-    actionModalTarget: null,
-    actionModalLabel: null
-}) %>
+<%# ─── Group Cards Grid ───────────────────────────────────────────────────────── %>
+<% if (groups.length > 0) { %>
+    <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-3" id="groups-grid">
+        <% for (const group of groups) { %>
+            <%- include('../../partials/group-card', { group }) %>
+        <% } %>
+    </div>
+<% } else { %>
+    <%- include('../../partials/empty-state', {
+        icon: 'bi-people',
+        title: 'No groups yet',
+        message: 'Create a group to start splitting expenses with friends.',
+        actionLabel: null,
+        actionUrl: null,
+        actionModalTarget: '#createGroupModal',
+        actionModalLabel: 'Create your first group'
+    }) %>
+<% } %>
+
+<%# ─── Create Group Modal ─────────────────────────────────────────────────────── %>
+<div class="modal fade"
+     id="createGroupModal"
+     tabindex="-1"
+     aria-labelledby="createGroupModalLabel"
+     aria-modal="true"
+     role="dialog">
+    <div class="modal-dialog modal-dialog-centered modal-fullscreen-sm-down">
+        <div class="modal-content">
+            <div class="modal-header border-secondary-subtle">
+                <h2 class="modal-title h5" id="createGroupModalLabel">
+                    <i class="bi bi-people me-2"></i>Create Group
+                </h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div id="create-group-error" class="alert alert-danger d-none" role="alert"></div>
+                <div class="mb-3">
+                    <label for="group-name-input" class="form-label fw-semibold">Group Name</label>
+                    <input type="text"
+                           class="form-control"
+                           id="group-name-input"
+                           placeholder="e.g. Goa Trip, Flat 3B"
+                           maxlength="100"
+                           required
+                           autofocus>
+                    <div class="form-text">
+                        <i class="bi bi-info-circle me-1"></i>
+                        You will be the group owner.
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer border-secondary-subtle">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-primary" id="create-group-submit">
+                    <span id="create-group-spinner" class="spinner-border spinner-border-sm me-1 d-none" aria-hidden="true"></span>
+                    Create Group
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<%# ─── Dashboard JS ───────────────────────────────────────────────────────────── %>
+<script src="/js/modules/dashboard.js" defer></script>

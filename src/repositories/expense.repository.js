@@ -136,12 +136,81 @@ export const findSplitsByExpense = async (expenseId) => {
   return rows.map(r => ({ ...r, share_paise: Number(r.share_paise) }));
 };
 
+/**
+ * Fetch all splits for a batch of expenses in a single query.
+ * Used by the expenses tab to embed split data for the Details modal
+ * without N+1 per-expense fetches.
+ *
+ * Returns a Map keyed by expense_id → Array<{ user_id, name, share_paise }>
+ *
+ * @param {number[]} expenseIds
+ * @returns {Map<number, Array>}
+ */
+export const findSplitsByExpenseIds = async (expenseIds) => {
+  if (!expenseIds || expenseIds.length === 0) return new Map();
+  const { rows } = await query(
+    `SELECT es.expense_id, es.user_id, u.name, es.share_paise
+     FROM expense_splits es
+     JOIN users u ON es.user_id = u.id
+     WHERE es.expense_id = ANY($1)
+     ORDER BY es.expense_id, es.user_id ASC`,
+    [expenseIds]
+  );
+  const map = new Map();
+  for (const r of rows) {
+    const key = Number(r.expense_id);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push({ user_id: Number(r.user_id), name: r.name, share_paise: Number(r.share_paise) });
+  }
+  return map;
+};
+
 export const deleteExpense = async (expenseId, groupId) => {
   const { rows } = await query(
     'DELETE FROM expenses WHERE id = $1 AND group_id = $2 RETURNING id',
     [expenseId, groupId]
   );
   return rows.length > 0 ? rows[0] : null;
+};
+
+/**
+ * Check whether any settlement in the group involves a participant of this expense.
+ *
+ * "Participant" means:
+ *   a) The payer (expense.paid_by)
+ *   b) Any user who has a split share in expense_splits
+ *
+ * If TRUE → the expense is settlement-locked and cannot be deleted.
+ * This preserves ledger consistency: once a payment has been made that
+ * was computed from this expense, removing the expense would corrupt
+ * the balance history.
+ *
+ * @param {number|string} expenseId
+ * @param {number|string} groupId
+ * @returns {boolean}
+ */
+export const hasSettlementsForExpense = async (expenseId, groupId) => {
+  const { rows } = await query(
+    `SELECT 1
+     FROM settlements s
+     WHERE s.group_id = $2
+       AND (
+         s.from_user IN (
+           SELECT paid_by FROM expenses WHERE id = $1 AND group_id = $2
+           UNION
+           SELECT user_id FROM expense_splits WHERE expense_id = $1
+         )
+         OR
+         s.to_user IN (
+           SELECT paid_by FROM expenses WHERE id = $1 AND group_id = $2
+           UNION
+           SELECT user_id FROM expense_splits WHERE expense_id = $1
+         )
+       )
+     LIMIT 1`,
+    [expenseId, groupId]
+  );
+  return rows.length > 0;
 };
 
 /**

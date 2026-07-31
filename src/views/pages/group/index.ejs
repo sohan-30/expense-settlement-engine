@@ -1,0 +1,125 @@
+<%#
+  Group Detail Page — 5-tab shell
+  Props: group, members, currentMember, activeTab
+%>
+
+<%# ─── Breadcrumb ─────────────────────────────────────────────────────────────── %>
+<nav aria-label="breadcrumb" class="mb-3">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="/dashboard">Dashboard</a></li>
+        <li class="breadcrumb-item active" aria-current="page"><%= group.name %></li>
+    </ol>
+</nav>
+
+<%# ─── Group Header ───────────────────────────────────────────────────────────── %>
+<div class="d-flex justify-content-between align-items-start mb-4">
+    <div>
+    <div class="group-header-title mb-1">
+            <h1 class="h3 fw-bold mb-0" id="group-name-display"><%= group.name %></h1>
+            <% if (currentMember && (currentMember.role === 'owner' || currentMember.role === 'admin')) { %>
+                <button class="btn btn-sm btn-outline-secondary"
+                        id="edit-group-btn"
+                        data-bs-toggle="modal"
+                        data-bs-target="#editGroupModal"
+                        title="Rename group"
+                        aria-label="Rename group">
+                    <i class="bi bi-pencil-fill me-1"></i> Edit
+                </button>
+            <% } %>
+        </div>
+        <p class="text-muted small mb-0">
+            <i class="bi bi-people me-1"></i>
+            <%= members.length %> member<%= members.length === 1 ? '' : 's' %>
+            <span class="mx-2 text-muted">·</span>
+            <span class="badge
+                <%= currentMember && currentMember.role === 'owner' ? 'text-bg-primary' :
+                   currentMember && currentMember.role === 'admin' ? 'text-bg-warning' : 'text-bg-secondary' %>"
+                  title="RBAC: Your role in this group">
+                <%= currentMember ? (currentMember.role.charAt(0).toUpperCase() + currentMember.role.slice(1)) : 'Member' %>
+            </span>
+        </p>
+    </div>
+</div>
+
+<%# ─── Tab Navigation ────────────────────────────────────────────────────────── %>
+<ul class="nav nav-tabs mb-4" id="groupTabs" role="tablist">
+    <% const tabs = [
+        { id: 'members',     label: 'Members',     icon: 'bi-people' },
+        { id: 'expenses',    label: 'Expenses',    icon: 'bi-receipt' },
+        { id: 'balances',    label: 'Balances',    icon: 'bi-graph-up' },
+        { id: 'suggestions', label: 'Suggestions', icon: 'bi-lightbulb' },
+        { id: 'history',     label: 'History',     icon: 'bi-clock-history' },
+    ]; %>
+    <% for (const tab of tabs) { %>
+        <li class="nav-item" role="presentation">
+            <a class="nav-link <%= activeTab === tab.id ? 'active' : '' %>"
+               href="/groups/<%= group.id %>?tab=<%= tab.id %>"
+               id="tab-<%= tab.id %>"
+               role="tab"
+               aria-selected="<%= activeTab === tab.id ? 'true' : 'false' %>">
+                <i class="<%= tab.icon %> me-1 d-none d-md-inline"></i>
+                <%= tab.label %>
+            </a>
+        </li>
+    <% } %>
+</ul>
+
+<%# ─── Tab Content ───────────────────────────────────────────────────────────── %>
+<div id="groupTabContent"
+     data-group-id="<%= group.id %>"
+     data-current-role="<%= currentMember ? currentMember.role : '' %>"
+     data-current-uid="<%= currentUser.id %>">
+    <% if (activeTab === 'members') { %>
+        <%- include('tabs/members', { group, members, currentMember }) %>
+    <% } else if (activeTab === 'expenses') { %>
+        <%- include('tabs/expenses', { group, members, currentMember, expenses, pagination }) %>
+    <% } else if (activeTab === 'balances') { %>
+        <%- include('tabs/balances', { group, members, currentMember, balances }) %>
+    <% } else if (activeTab === 'suggestions') { %>
+        <%- include('tabs/suggestions', { group, members, currentMember, balances, suggestions }) %>
+    <% } else if (activeTab === 'history') { %>
+        <%- include('tabs/history', { group, members, currentMember, settlements, pagination }) %>
+    <% } %>
+</div>
+
+<%# ─── Edit Group Modal ──────────────────────────────────────────────────────── %>
+<% if (currentMember && (currentMember.role === 'owner' || currentMember.role === 'admin')) { %>
+<div class="modal fade" id="editGroupModal" tabindex="-1"
+     aria-labelledby="editGroupModalLabel" aria-modal="true" role="dialog">
+    <div class="modal-dialog modal-sm modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header border-secondary-subtle">
+                <h3 class="modal-title h5" id="editGroupModalLabel">
+                    <i class="bi bi-pencil-square me-2"></i>Edit Group Name
+                </h3>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div id="edit-group-error" class="alert alert-danger d-none" role="alert"></div>
+
+                <div class="mb-3">
+                    <label for="edit-group-name" class="form-label fw-semibold">Group Name</label>
+                    <input type="text"
+                           class="form-control"
+                           id="edit-group-name"
+                           value="<%= group.name %>"
+                           maxlength="100"
+                           required>
+                </div>
+            </div>
+            <div class="modal-footer border-secondary-subtle">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-primary" id="edit-group-submit">
+                    <span id="edit-group-spinner" class="spinner-border spinner-border-sm me-1 d-none" aria-hidden="true"></span>
+                    Save Changes
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+<% } %>
+
+<%# ─── Group JS ───────────────────────────────────────────────────────────────── %>
+<script src="/js/modules/group.js" defer></script>
+<script src="/js/modules/expense.js" defer></script>
+<script src="/js/modules/settlement.js" defer></script>

@@ -252,10 +252,12 @@ export const createSettlement = async (requesterId, groupId, { toUserId, amountP
  * @returns {{ settlements: Array, total: number, page: number, limit: number }}
  */
 export const listSettlements = async (groupId, { page = 1, limit = DEFAULT_PAGE_LIMIT } = {}) => {
-  const offset = (page - 1) * limit;
+  const safeLimit = Math.min(Number(limit), 100);
+  const safePage = Math.max(Number(page), 1);
+  const offset = (safePage - 1) * safeLimit;
 
   const [settlements, total] = await Promise.all([
-    settlementRepository.findSettlementsByGroup(groupId, { limit, offset }),
+    settlementRepository.findSettlementsByGroup(groupId, { limit: safeLimit, offset }),
     settlementRepository.countSettlementsByGroup(groupId),
   ]);
 
@@ -270,8 +272,11 @@ export const listSettlements = async (groupId, { page = 1, limit = DEFAULT_PAGE_
       amountPaise: Number(s.amount_paise),
       createdAt:   s.created_at,
     })),
-    total,
-    page,
-    limit,
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      totalPages: Math.ceil(total / safeLimit),
+    },
   };
 };

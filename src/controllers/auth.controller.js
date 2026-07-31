@@ -90,9 +90,13 @@ export const logout = (req, res, next) => {
 
       res.clearCookie(config.session.cookieName);
 
-      // Content negotiation:
-      // Browser form POST → redirect to login
-      // API client       → JSON 200 (Postman)
+      // Content negotiation (mirrors login/register pattern):
+      // Browser form POST (Accept: text/html) → redirect to login
+      // API client        (Accept: application/json)  → JSON 200
+      //
+      // Note: req.accepts() returns the best match. Browser sends
+      // text/html first in its Accept list, so html is matched first.
+      // Postman/fetch with Accept: application/json hits the JSON branch.
       if (req.accepts('html')) {
         return res.redirect('/auth/login');
       }

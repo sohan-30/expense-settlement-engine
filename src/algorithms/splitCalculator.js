@@ -65,8 +65,10 @@ export const computeEqualSplits = (amountPaise, participants) => {
  * @returns {Array<{userId: number, sharePaise: number}>}
  */
 export const computeExactSplits = (participants) => {
-  return participants.map(p => ({
-    userId: p.userId,
-    sharePaise: p.sharePaise,
-  }));
+  return participants
+    .filter(p => p.sharePaise > 0)
+    .map(p => ({
+      userId: p.userId,
+      sharePaise: p.sharePaise,
+    }));
 };

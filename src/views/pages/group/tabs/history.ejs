@@ -1,0 +1,147 @@
+<%#
+  History Tab
+  Props: group, members, currentMember, settlements, pagination
+
+  Displays an immutable log of past settlements grouped by date label.
+%>
+
+<%
+function formatPaiseTpl(paise) {
+    if (paise == null) return '₹0.00';
+    return new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        minimumFractionDigits: 2,
+    }).format(paise / 100);
+}
+
+// Returns a human-friendly relative-date label for grouping.
+function dateLabelFor(dateString) {
+    const now  = new Date();
+    const then = new Date(dateString);
+
+    // Normalize to start-of-day (local) for clean day-diff calculation
+    const nowDay  = new Date(now.getFullYear(),  now.getMonth(),  now.getDate());
+    const thenDay = new Date(then.getFullYear(), then.getMonth(), then.getDate());
+    const diffDays = Math.round((nowDay - thenDay) / (1000 * 60 * 60 * 24));
+
+    if (diffDays === 0) return 'Today';
+    if (diffDays === 1) return 'Yesterday';
+    if (diffDays < 7)  return `${diffDays} days ago`;
+
+    const opts = diffDays < 365
+        ? { day: 'numeric', month: 'short' }
+        : { day: 'numeric', month: 'short', year: 'numeric' };
+    return then.toLocaleDateString('en-IN', opts);
+}
+
+function formatTime(dateString) {
+    return new Date(dateString).toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+    });
+}
+
+function formatFullDate(dateString) {
+    return new Intl.DateTimeFormat('en-IN', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+    }).format(new Date(dateString));
+}
+
+const currentUserId = Number(currentUser.id);
+const hasHistory = settlements && settlements.length > 0;
+
+// Group settlements by date label (preserving newest-first order)
+const groups = [];
+if (hasHistory) {
+    let currentLabel = null;
+    for (const s of settlements) {
+        const label = dateLabelFor(s.createdAt);
+        if (label !== currentLabel) {
+            groups.push({ label, rows: [] });
+            currentLabel = label;
+        }
+        groups[groups.length - 1].rows.push(s);
+    }
+}
+%>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <h2 class="h5 fw-semibold mb-0">
+            Settlement History
+            <span class="badge bg-secondary ms-1 fw-normal"><%= pagination?.total || 0 %></span>
+        </h2>
+        <p class="text-muted small mb-0 mt-1">
+            <i class="bi bi-lock-fill me-1"></i>
+            Settlements are immutable records.<span class="d-none d-sm-inline"> They cannot be edited or deleted.</span>
+        </p>
+    </div>
+    <a href="/groups/<%= group.id %>?tab=suggestions" class="btn btn-sm btn-outline-primary">
+        <i class="bi bi-lightbulb me-1"></i>View Suggestions
+    </a>
+</div>
+
+<% if (!hasHistory) { %>
+    <%- include('../../../partials/empty-state', {
+        icon: 'bi-clock-history',
+        title: 'No settlement history',
+        message: 'No payments have been recorded in this group yet.'
+    }) %>
+<% } else { %>
+
+    <%# ─── Date-grouped settlement list ─────────────────────────────────────── %>
+    <% for (const group_section of groups) { %>
+
+        <%# Date divider %>
+        <div class="d-flex align-items-center gap-2 mt-4 mb-2">
+            <span class="text-muted small fw-semibold text-uppercase" style="white-space: nowrap; letter-spacing: 0.05em;">
+                <%= group_section.label %>
+            </span>
+            <hr class="flex-grow-1 my-0 border-secondary-subtle">
+        </div>
+
+        <%# Rows under this date %>
+        <% for (const s of group_section.rows) { %>
+            <div class="d-flex align-items-center justify-content-between py-2 px-3 rounded-2 mb-2
+                        bg-body-secondary border border-secondary-subtle">
+                <div class="d-flex align-items-center gap-2 flex-wrap">
+                    <span class="fw-medium">
+                        <%= s.fromName %>
+                        <% if (s.fromUserId === currentUserId) { %>
+                            <span class="badge bg-body-secondary text-muted border fw-normal small ms-1">You</span>
+                        <% } %>
+                    </span>
+                    <i class="bi bi-arrow-right text-muted small"></i>
+                    <span class="fw-medium">
+                        <%= s.toName %>
+                        <% if (s.toUserId === currentUserId) { %>
+                            <span class="badge bg-body-secondary text-muted border fw-normal small ms-1">You</span>
+                        <% } %>
+                    </span>
+                    <span class="text-muted small" title="<%= formatFullDate(s.createdAt) %>">
+                        &middot; <%= formatTime(s.createdAt) %>
+                    </span>
+                </div>
+                <span class="fw-semibold text-success text-nowrap ms-3">
+                    <%= formatPaiseTpl(s.amountPaise) %>
+                </span>
+            </div>
+        <% } %>
+
+    <% } %>
+
+    <%# ─── Pagination ────────────────────────────────────────────────────────── %>
+    <% if (pagination && pagination.totalPages > 1) { %>
+        <div class="mt-4">
+            <%- include('../../../partials/pagination', {
+                page: pagination.page,
+                totalPages: pagination.totalPages,
+                baseUrl: `/groups/${group.id}`,
+                tab: 'history'
+            }) %>
+        </div>
+    <% } %>
+
+<% } %>

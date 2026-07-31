@@ -59,6 +59,11 @@ export const validateRegister = (req, res, next) => {
   }
 
   if (errors.length > 0) {
+    // Content negotiation: browser form POST → flash + redirect; API → JSON.
+    if (req.accepts(['json', 'html']) === 'html' && req.flash) {
+      errors.forEach(e => req.flash('error', e.message));
+      return res.redirect('/auth/register');
+    }
     return res.status(400).json({ error: 'Validation failed.', errors });
   }
 
@@ -85,6 +90,11 @@ export const validateLogin = (req, res, next) => {
   }
 
   if (errors.length > 0) {
+    // Content negotiation: browser form POST → flash + redirect; API → JSON.
+    if (req.accepts(['json', 'html']) === 'html' && req.flash) {
+      errors.forEach(e => req.flash('error', e.message));
+      return res.redirect('/auth/login');
+    }
     return res.status(400).json({ error: 'Validation failed.', errors });
   }
 

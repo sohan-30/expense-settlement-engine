@@ -1,0 +1,125 @@
+<%#
+  Balances Tab
+  Props: group, members, currentMember, balances
+
+  Balance shape: { userId, name, netBalance }
+    netBalance > 0  → creditor (owed money)
+    netBalance < 0  → debtor   (owes money)
+    netBalance = 0  → settled up
+
+  The Σ(netBalance) = 0 invariant is verified in balance.service.js.
+  Any non-zero sum would trigger a server-side Error before this renders.
+%>
+
+<%
+function formatPaiseTpl(paise) {
+    if (paise == null) return '₹0.00';
+    return new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        minimumFractionDigits: 2,
+    }).format(paise / 100);
+}
+
+const nonZeroBalances = (balances || []).filter(b => b.netBalance !== 0);
+const allSettled = nonZeroBalances.length === 0;
+const currentUserId = Number(currentUser.id);
+%>
+
+<%# ─── Tab Header ─────────────────────────────────────────────────────────────── %>
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <h2 class="h5 fw-semibold mb-0">
+            Net Balances
+            <span class="badge bg-secondary ms-1 fw-normal"><%= (balances || []).length %></span>
+        </h2>
+        <p class="text-muted small mb-0 mt-1">
+            <i class="bi bi-lightning-charge-fill me-1 text-warning"></i>
+            <em>Dynamic Engine</em><span class="d-none d-sm-inline"> — computed fresh from the ledger on every request. No cache.</span>
+        </p>
+    </div>
+    <a href="/groups/<%= group.id %>?tab=suggestions" class="btn btn-sm btn-outline-primary">
+        <i class="bi bi-lightbulb me-1"></i>View Suggestions
+    </a>
+</div>
+
+<%# ─── All Settled Empty State ───────────────────────────────────────────────── %>
+<% if (allSettled) { %>
+    <div class="text-center py-5">
+        <i class="bi bi-check-circle-fill text-success" style="font-size: 3rem;"></i>
+        <h3 class="h5 mt-3 fw-semibold">All settled up!</h3>
+        <p class="text-muted">No outstanding balances in this group. Everyone is even.</p>
+    </div>
+<% } else { %>
+
+<%# ─── Balance Cards ──────────────────────────────────────────────────────────── %>
+<div class="row g-3 mb-4" id="balance-cards">
+    <% for (const b of (balances || [])) { %>
+        <%
+        const isCreditor = b.netBalance > 0;
+        const isDebtor   = b.netBalance < 0;
+        const isZero     = b.netBalance === 0;
+        const isMe       = Number(b.userId) === currentUserId;
+
+        let cardBorderClass = 'border-secondary-subtle';
+        let amountClass     = 'text-muted';
+        let labelText       = 'Settled';
+        let labelBadgeClass = 'bg-secondary';
+        let humanLabel      = '';
+        let subText         = 'is fully settled';
+
+        if (isCreditor) {
+            cardBorderClass = 'border-success';
+            amountClass     = 'text-success';
+            labelText       = 'Creditor';
+            labelBadgeClass = 'bg-success';
+            humanLabel      = 'should receive';
+            subText         = '';
+        } else if (isDebtor) {
+            cardBorderClass = 'border-danger';
+            amountClass     = 'text-danger';
+            labelText       = 'Debtor';
+            labelBadgeClass = 'bg-danger';
+            humanLabel      = 'needs to pay';
+            subText         = '';
+        }
+        %>
+        <div class="col-sm-6 col-md-4 col-lg-3">
+            <div class="card h-100 border-2 <%= cardBorderClass %>"
+                 id="balance-card-<%= b.userId %>">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-start mb-2">
+                        <h3 class="h6 fw-semibold mb-0">
+                            <%= b.name %>
+                            <% if (isMe) { %>
+                                <span class="badge bg-body-secondary text-muted border ms-1 fw-normal small">You</span>
+                            <% } %>
+                        </h3>
+                        <span class="badge <%= labelBadgeClass %> fw-normal small"><%= labelText %></span>
+                    </div>
+                    <% if (humanLabel) { %>
+                        <p class="text-muted small mb-1"><%= humanLabel %></p>
+                    <% } %>
+                    <p class="fs-5 fw-bold mb-0 <%= amountClass %>">
+                        <%= isCreditor ? '+' : '' %><%= formatPaiseTpl(Math.abs(b.netBalance)) %>
+                    </p>
+                    <p class="text-muted small mb-0 mt-1"><%= subText %></p>
+                </div>
+            </div>
+        </div>
+    <% } %>
+</div>
+
+<%# ─── Zero-Sum Invariant Badge ──────────────────────────────────────────────── %>
+<div class="alert alert-secondary border d-flex align-items-center gap-2 mb-0 py-2" role="status">
+    <i class="bi bi-shield-check text-success fs-5"></i>
+    <div class="small">
+        <strong>Zero-Sum Invariant ✓</strong>
+        &nbsp;·&nbsp;
+        Σ(net balances) = ₹0.00
+        &nbsp;·&nbsp;
+        <span class="text-muted">Verified by <code>balance.service.js</code> on every request</span>
+    </div>
+</div>
+
+<% } %>
