@@ -50,6 +50,10 @@ app.use(morgan(config.env === 'production' ? 'combined' : 'dev'));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Trust the reverse proxy (e.g., Render, Heroku, AWS ALB) so that express-session
+// respects the X-Forwarded-Proto header and sets secure cookies properly.
+app.set('trust proxy', 1);
+
 // Session configuration
 app.use(session({
   secret: config.session.secret,
