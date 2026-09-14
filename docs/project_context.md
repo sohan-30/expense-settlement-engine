@@ -1,8 +1,22 @@
-﻿# Expense Settlement Engine — Project Context
+# Expense Settlement Engine — Project Context
 
 ## Purpose of this document
 
 This document is the canonical engineering context for the Expense Settlement Engine. It records why every major architectural decision was made, what the current implementation state is, and what future agents or developers must know before modifying the codebase. Consult this document before changing architecture, business logic, schema, or algorithm behaviour. The current source code is always the source of truth; this document is the reasoning behind it.
+
+## Canonical Source Order
+
+When documentation, plans, or previous decisions conflict, use this order:
+
+1. Current source code
+2. Current database migrations/schema
+3. Current tests/Postman collection
+4. Current configuration
+5. Current frontend
+6. Historical implementation plans
+7. Historical interview notes
+
+Historical documents explain why decisions were made; they do not override the current implementation.
 
 ---
 
@@ -91,7 +105,7 @@ Browser / Postman
 - **Algorithms**: Pure functions with no I/O, no side effects.
 
 ### Content Negotiation
-All routes inspect `req.accepts('html')` or the `Accept` header. Browsers receive EJS-rendered HTML and flash redirects; API clients receive structured JSON responses. This is implemented consistently across auth, group, and error flows.
+Browser page routes render EJS, while JSON API routes return structured JSON. Selected shared endpoints use content negotiation where both browser and API clients are supported.
 
 ---
 

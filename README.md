@@ -1,6 +1,6 @@
-﻿# Expense Settlement Engine
+# Expense Settlement Engine
 
-A transaction-safe, full-stack expense-sharing platform that computes group balances from an immutable financial ledger and simplifies debts into a minimal set of settlement suggestions using a greedy graph algorithm.
+A transaction-safe, full-stack expense-sharing platform that computes group balances from an immutable financial ledger and simplifies group debts into a reduced set of settlement suggestions using a greedy two-pointer algorithm.
 
 ---
 
@@ -12,7 +12,7 @@ The Expense Settlement Engine solves this by:
 
 - Recording every expense and split as an **immutable ledger entry** (no UPDATE ever runs on financial rows)
 - **Computing** net balances live from the ledger on every request rather than storing a mutable balance counter
-- Suggesting a minimal set of payments that would settle all debts using a **greedy two-pointer graph algorithm**
+- Suggesting a reduced set of payments that would settle all debts using a **greedy two-pointer graph algorithm**
 - Guaranteeing **exactly-once settlement execution** using idempotency keys, ACID transactions, and row-level locking
 
 ---
@@ -22,25 +22,25 @@ The Expense Settlement Engine solves this by:
 | Feature | Details |
 |---|---|
 | **Authentication** | Local (email + password) via Passport.js. Session-based. bcrypt password hashing. |
-| **Google OAuth** | Route infrastructure exists; sign-up intentionally disabled in Version 1 |
+| **Google OAuth** | Existing local users can sign in with Google; Google-based account creation is intentionally disabled in V1. |
 | **Groups** | Create groups, manage members, RBAC roles (owner / admin / member) |
 | **Expense Splitting** | EQUAL (deterministic remainder allocation) and EXACT (custom shares) split types |
 | **Dynamic Balances** | Net positions computed live from ledger — never stored as mutable rows |
-| **Settlement Suggestions** | Greedy two-pointer O(U log U) debt simplification |
+| **Settlement Suggestions** | Greedy two-pointer debt simplification O(U log U) |
 | **Idempotent Settlements** | SHA-256 request hash + processing/completed state machine prevents double-recording |
 | **Concurrent Safety** | PostgreSQL SELECT FOR UPDATE with deterministic lock ordering prevents deadlocks |
 | **Expense Details Modal** | Read-only per-expense split breakdown for the full ledger record |
 | **Settlement History** | Paginated immutable settlement log with relative timestamps |
 | **Responsive UI** | Bootstrap 5.3 dark-first theme, scrollable tabs on mobile, touch-target sizing |
 | **Health Endpoint** | GET /health returns DB connectivity status |
-| **API + Browser** | All endpoints perform content negotiation — JSON for API clients, HTML for browsers |
+| **API + Browser** | Browser page routes render EJS, while JSON API routes return structured JSON. Selected shared endpoints use content negotiation where both browser and API clients are supported. |
 
 ---
 
 ## Engineering Highlights
 
 ### Immutable Financial Ledger
-`expenses` and `expense_splits` rows are never updated. `settlements` rows are never updated or deleted. The schema enforces this by omitting `updated_at` columns on all financial tables. Corrections require reversal entries.
+`expenses`, `expense_splits`, and `settlements` are treated as immutable financial records: the application exposes no update operations for these tables. Financial rows have no update path. Expense deletion is guarded by settlement-history checks and removes the expense and its splits when the V1 deletion preconditions are satisfied.
 
 ### Dynamic Balance Computation
 Balances are not stored anywhere. They are computed fresh on every request by aggregating ledger data:
@@ -96,7 +96,7 @@ Browser / Postman
                                    PostgreSQL
 ```
 
-**Content Negotiation**: All routes inspect `Accept` headers. Browsers receive EJS-rendered HTML and flash redirects; API clients (Postman, Fetch) receive structured JSON responses.
+**Client Handling**: Browser page routes render EJS, while JSON API routes return structured JSON. Selected shared endpoints use content negotiation where both browser and API clients are supported.
 
 ---
 
@@ -175,7 +175,7 @@ The idempotency INSERT uses PostgreSQL's `UNIQUE (key)` constraint. If two concu
 - Sessions: `express-session` with `SESSION_SECRET`, `httpOnly: true`, `secure: true` in production, `sameSite: lax`
 - Session fixation prevention: `req.session.regenerate()` is called before `req.logIn()` on both register and login
 - Logout: three steps — `req.logout()` then `req.session.destroy()` then `res.clearCookie()`
-- Google OAuth: strategy registered and guarded by `if (config.oauth.google.clientID)`. Sign-up returns 501 intentionally; existing local accounts can log in via Google.
+- Google OAuth: strategy registered and guarded by `if (config.oauth.google.clientID)`. Existing local users can sign in with Google; Google-based account creation is intentionally disabled in V1 (returns 501).
 
 **Authorization — role privilege matrix:**
 
@@ -196,7 +196,7 @@ The `authorize()` middleware sets the minimum role gate. Fine-grained decisions 
 
 ## API Overview
 
-All endpoints perform content negotiation based on the `Accept` header.
+Browser page routes render EJS, while JSON API routes return structured JSON. Selected shared endpoints use content negotiation where both browser and API clients are supported.
 
 **Authentication** — POST /auth/register, POST /auth/login, POST /auth/logout, GET /auth/me
 
@@ -361,8 +361,9 @@ expense-settlement-engine/
 
 The following are **intentionally deferred** features documented during planning:
 
+- **Move toward reversal-entry based corrections instead of hard deletion** — financial records currently use balance/settlement-guarded deletion in V1
 - **PERCENT split type** — validator returns 400 for `PERCENT`; calculator has an extension point comment
-- **Google OAuth sign-up** — infrastructure exists; only existing local accounts can log in via Google currently
+- **Google OAuth sign-up** — infrastructure exists; existing local users can sign in with Google, while Google-based account creation is intentionally disabled in V1
 - **Ownership transfer** — service throws 501; validator accepts the shape
 - **Soft delete for removed members** — currently members are hard-deleted from `memberships`; historical expense/settlement data is preserved because names are stored at write time via JOIN queries
 - **GitHub Actions CI** — Newman workflow template documented in `docs/testing/README.md`
