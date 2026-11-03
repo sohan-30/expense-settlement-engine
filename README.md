@@ -278,16 +278,9 @@ cp .env.example .env
 # 4. Create the database
 createdb expense_settlement_engine
 
-# 5. Run migrations (in order)
-psql -d expense_settlement_engine -f migrations/001_create_users.sql
-psql -d expense_settlement_engine -f migrations/002_create_groups.sql
-psql -d expense_settlement_engine -f migrations/003_create_memberships.sql
-psql -d expense_settlement_engine -f migrations/004_create_expenses.sql
-psql -d expense_settlement_engine -f migrations/005_create_expense_splits.sql
-psql -d expense_settlement_engine -f migrations/006_create_settlements.sql
-psql -d expense_settlement_engine -f migrations/007_create_idempotency_keys.sql
-psql -d expense_settlement_engine -f migrations/008_add_foreign_keys.sql
-psql -d expense_settlement_engine -f migrations/009_add_indexes.sql
+# 5. Run migrations
+npm run migrate
+# (or manually via psql in order: migrations/001_create_users.sql through 009_add_indexes.sql)
 
 # 6. Start development server (nodemon auto-reload)
 npm run dev
@@ -352,6 +345,7 @@ expense-settlement-engine/
 ├── .env.example          # Environment variable template
 ├── package.json          # Node >=18.0.0; scripts: start, dev
 ├── reset_db.js           # Dev utility: truncate all tables
+├── run_migrations.js     # Migration runner: sequential executor with ledger tracking
 └── ExpenseSettlementEngine.postman_collection.json
 ```
 
@@ -367,5 +361,4 @@ The following are **intentionally deferred** features documented during planning
 - **Ownership transfer** — service throws 501; validator accepts the shape
 - **Soft delete for removed members** — currently members are hard-deleted from `memberships`; historical expense/settlement data is preserved because names are stored at write time via JOIN queries
 - **GitHub Actions CI** — Newman workflow template documented in `docs/testing/README.md`
-- **Migration runner script** — currently migrations are run manually via `psql`
 - **Email/password reset** — not implemented in Version 1

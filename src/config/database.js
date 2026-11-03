@@ -17,7 +17,7 @@ const poolConfig = config.db.connectionString
     };
 
 // Most managed production DBs (Render, Heroku, AWS RDS) require SSL.
-if (config.env === 'production') {
+if (config.env === 'production' || (config.db.connectionString && (config.db.connectionString.includes('render.com') || config.db.connectionString.includes('sslmode=require')))) {
   poolConfig.ssl = { rejectUnauthorized: false };
 }
 
